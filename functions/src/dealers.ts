@@ -636,7 +636,7 @@ export const createR2VehicleUpload = onCall({ timeoutSeconds: 15 }, async (reque
   const accessKeyId = process.env.R2_ACCESS_KEY_ID || "";
   const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY || "";
   const publicBaseUrl = (process.env.R2_PUBLIC_BASE_URL || "").replace(/\/$/, "");
-  if (!accountId || !bucket || !accessKeyId || !secretAccessKey || !publicBaseUrl) {
+  if (!accountId || !bucket || !accessKeyId || !secretAccessKey || !/^https:\/\//i.test(publicBaseUrl)) {
     throw new HttpsError("failed-precondition", "Cloudflare R2 storage is not configured on the server.");
   }
 

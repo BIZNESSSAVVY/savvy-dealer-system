@@ -10,6 +10,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 // FIREBASE IMPORTS
 import { db, storage } from '@/firebaseConfig';
+import { useDealer } from '@/contexts/DealerContext';
 import { collection, doc, getDocs, deleteDoc, updateDoc, setDoc, query, where, orderBy, limit, addDoc } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 
@@ -129,14 +130,14 @@ interface NHTSAVehicleData {
 // UTILITY FUNCTIONS
 // ====================================================================
 
-const generateStockNumber = async (): Promise<string> => {
+const generateStockNumber = async (dealerId: string): Promise<string> => {
     const now = new Date();
     const year = now.getFullYear();
     const month = String(now.getMonth() + 1).padStart(2, '0');
     const prefix = `${year}-${month}-`;
 
     try {
-        const vehiclesRef = collection(db, VEHICLES_COLLECTION);
+        const vehiclesRef = collection(db, 'dealers', dealerId, 'inventory');
         const q = query(
             vehiclesRef,
             where('stockNumber', '>=', prefix),
@@ -288,6 +289,7 @@ export const InventoryDashboard: React.FC = () => {
     const [customerPhone, setCustomerPhone] = useState('');
 
     const [requestFeedback, setRequestFeedback] = useState(true);
+    const { currentDealer } = useDealer();
 
     const { toast } = useToast();
 
@@ -361,7 +363,8 @@ export const InventoryDashboard: React.FC = () => {
             });
 
             // 1. ADD TO sold_vehicles COLLECTION
-            const soldVehiclesRef = collection(db, 'sold_vehicles');
+            if (!currentDealer) return;
+            const soldVehiclesRef = collection(db, 'dealers', currentDealer.dealerId, 'sold_vehicles');
             const soldVehicleData = {
                 vehicleId: selectedVehicle.id,
                 customerName: customerName,
@@ -391,6 +394,7 @@ export const InventoryDashboard: React.FC = () => {
                 console.log('📱 Sending review link...');
                 
                 const reviewSent = await sendReviewLinkToCustomer({
+                    dealerId: currentDealer.dealerId,
                     soldVehicleId: soldDocRef.id,
                     customerName: customerName,
                     customerPhone: customerPhone,
@@ -421,7 +425,7 @@ export const InventoryDashboard: React.FC = () => {
             }
 
             // 3. REMOVE FROM INVENTORY
-            const vehicleRef = doc(db, 'vehicles', selectedVehicle.id);
+            const vehicleRef = doc(db, 'dealers', currentDealer.dealerId, 'inventory', selectedVehicle.id);
             await deleteDoc(vehicleRef);
             
             // 4. UPDATE STATE
@@ -895,11 +899,11 @@ export const InventoryDashboard: React.FC = () => {
     // IMAGE UPLOAD
     // ====================================================================
     
-    const uploadImages = async (files: File[], vehicleId: string): Promise<string[]> => {
+    const uploadImages = async (files: File[], vehicleId: string, dealerId: string): Promise<string[]> => {
         const uploadPromises = files.map(async (file) => {
             const fileExtension = file.name.split('.').pop() || 'jpg';
             const fileName = `${vehicleId}/${uuidv4()}.${fileExtension}`;
-            const storageRef = ref(storage, `vehicles/${fileName}`);
+            const storageRef = ref(storage, `dealers/${dealerId}/vehicles/${fileName}`);
             await uploadBytes(storageRef, file);
             return getDownloadURL(storageRef);
         });
@@ -913,7 +917,8 @@ export const InventoryDashboard: React.FC = () => {
     const fetchInventory = async () => {
         setIsLoading(true);
         try {
-            const vehiclesRef = collection(db, VEHICLES_COLLECTION);
+            if (!currentDealer) { setInventory([]); setIsLoading(false); return; }
+            const vehiclesRef = collection(db, 'dealers', currentDealer.dealerId, 'inventory');
             const snapshot = await getDocs(vehiclesRef);
             
             const list: Vehicle[] = snapshot.docs.map(doc => {
@@ -956,7 +961,7 @@ export const InventoryDashboard: React.FC = () => {
 
     useEffect(() => {
         fetchInventory();
-    }, []);
+    }, [currentDealer?.dealerId]);
 
     const onAddSubmit = async (values: InventoryFormValues) => {
         if (filesToUpload.length === 0) {
@@ -966,11 +971,12 @@ export const InventoryDashboard: React.FC = () => {
         setIsSubmitting(true);
         
         try {
-            const vehiclesRef = collection(db, VEHICLES_COLLECTION);
+            if (!currentDealer) throw new Error('No dealership selected');
+            const vehiclesRef = collection(db, 'dealers', currentDealer.dealerId, 'inventory');
             const newDocRef = doc(vehiclesRef);
             const docId = newDocRef.id;
-            const stockNumber = await generateStockNumber();
-            const imageUrls = await uploadImages(filesToUpload, docId);
+            const stockNumber = await generateStockNumber(currentDealer.dealerId);
+            const imageUrls = await uploadImages(filesToUpload, docId, currentDealer.dealerId);
 
             const features = values.featuresInput 
                 ? values.featuresInput.split(',').map(f => f.trim()).filter(f => f.length > 0)
@@ -1012,11 +1018,12 @@ export const InventoryDashboard: React.FC = () => {
         setIsSubmitting(true);
         
         try {
-            const docRef = doc(db, VEHICLES_COLLECTION, currentEditingVehicle.id);
+            if (!currentDealer) throw new Error('No dealership selected');
+            const docRef = doc(db, 'dealers', currentDealer.dealerId, 'inventory', currentEditingVehicle.id);
             let finalImageUrls = existingImageUrls;
 
             if (filesToUpload.length > 0) {
-                const newUrls = await uploadImages(filesToUpload, currentEditingVehicle.id);
+                const newUrls = await uploadImages(filesToUpload, currentEditingVehicle.id, currentDealer.dealerId);
                 finalImageUrls = [...existingImageUrls, ...newUrls];
             }
 
@@ -1055,7 +1062,8 @@ export const InventoryDashboard: React.FC = () => {
         if (!window.confirm(`Delete ${vehicle.make} ${vehicle.model}? This cannot be undone.`)) return;
         
         try {
-            await deleteDoc(doc(db, VEHICLES_COLLECTION, vehicle.id));
+            if (!currentDealer) throw new Error('No dealership selected');
+            await deleteDoc(doc(db, 'dealers', currentDealer.dealerId, 'inventory', vehicle.id));
             fetchInventory();
             toast({ title: "Deleted", description: `${vehicle.make} ${vehicle.model} removed.` });
         } catch (error) {

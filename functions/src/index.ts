@@ -23,12 +23,13 @@ interface Vehicle {
     bodyStyle?: string;
 }
 
-interface ClickSendResponse {
-    response_code: string;
-    [key: string]: unknown;
+interface TelnyxResponse {
+    data?: { id?: string; to?: string; from?: string; status?: string };
+    errors?: Array<{ code?: string; detail?: string }>;
 }
 
 interface ManagerAlertRequest {
+    dealerId: string;
     customerName: string;
     customerPhone: string;
     vehicle: string;
@@ -36,6 +37,7 @@ interface ManagerAlertRequest {
 }
 
 interface SendReviewRequest {
+    dealerId: string;
     customerName: string;
     customerPhone: string;
     vehicleYear: number;
@@ -45,13 +47,13 @@ interface SendReviewRequest {
 }
 
 const WEBSITE_URL = 'https://savvy-dealer-system.vercel.app';
-const CLICKSEND_URL = 'https://rest.clicksend.com/v3/sms/send';
+const TELNYX_URL = 'https://api.telnyx.com/v2/messages';
 const DEALERSHIP_NAME = 'Savvy Dealer System';
 const FEEDBACK_BASE_URL = 'https://savvy-dealer-system.vercel.app/feedback';
 
-const CLICKSEND_USERNAME = process.env.CLICKSEND_USERNAME || '';
-const CLICKSEND_API_KEY = process.env.CLICKSEND_API_KEY || '';
-const CLICKSEND_MANAGER_PHONE = process.env.CLICKSEND_MANAGER_PHONE || '+13024094992';
+const TELNYX_API_KEY = process.env.TELNYX_API_KEY || '';
+const TELNYX_FROM_NUMBER = process.env.TELNYX_FROM_NUMBER || '';
+const TELNYX_MANAGER_PHONE = process.env.MANAGER_PHONE || '+13024094992';
 
 // ================ SEND REVIEW LINK (CALLED IMMEDIATELY) ================
 export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
@@ -62,15 +64,15 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
         }
 
         const body = req.body as SendReviewRequest;
-        const { customerName, customerPhone, vehicleYear, vehicleMake, vehicleModel, soldVehicleId } = body;
+        const { dealerId, customerName, customerPhone, vehicleYear, vehicleMake, vehicleModel, soldVehicleId } = body;
 
-        if (!customerName || !customerPhone || !vehicleYear || !vehicleMake || !vehicleModel || !soldVehicleId) {
+        if (!dealerId || !customerName || !customerPhone || !vehicleYear || !vehicleMake || !vehicleModel || !soldVehicleId) {
             res.status(400).json({ success: false, message: 'Missing required fields' });
             return;
         }
 
-        if (!CLICKSEND_USERNAME || !CLICKSEND_API_KEY) {
-            console.error('Missing ClickSend credentials');
+        if (!!TELNYX_API_KEY || !TELNYX_FROM_NUMBER) {
+            console.error('Missing Telnyx credentials');
             res.status(500).json({ success: false, message: 'SMS service not configured' });
             return;
         }
@@ -86,14 +88,21 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
         const feedbackToken = `${soldVehicleId}_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
         const feedbackLink = `${FEEDBACK_BASE_URL}?token=${feedbackToken}`;
 
-        const message = `Hi ${customerName}, thank you for your recent purchase of the ${vehicleYear} ${vehicleMake} ${vehicleModel} from ${DEALERSHIP_NAME}. We value your feedback: ${feedbackLink}`;
+        const dealerSnapshot = await admin.firestore().doc(`dealers/${dealerId}`).get();
+        if (!dealerSnapshot.exists || dealerSnapshot.data()?.status !== 'active') {
+            res.status(404).json({ success: false, message: 'Dealership not found or inactive' });
+            return;
+        }
+        const dealerData = dealerSnapshot.data() || {};
+        const dealerName = String(dealerData.name || DEALERSHIP_NAME);
+        const message = `Hi ${customerName}, thank you for your recent purchase of the ${vehicleYear} ${vehicleMake} ${vehicleModel} from ${dealerName}. We value your feedback: ${feedbackLink}`;
 
         console.log(`Sending review link to ${customerPhone}`);
-        const smsSent = await sendClickSendSMS(customerPhone, message);
+        const smsSent = await sendTelnyxSMS(customerPhone, message, String(dealerData.telnyxFromNumber || TELNYX_FROM_NUMBER));
 
         if (smsSent) {
             // Update sold vehicle record
-            await admin.firestore().collection('sold_vehicles').doc(soldVehicleId).update({
+            await admin.firestore().doc(`dealers/${dealerId}/sold_vehicles/${soldVehicleId}`).update({
                 feedbackToken: feedbackToken,
                 feedbackLink: feedbackLink,
                 feedbackSent: true,
@@ -152,19 +161,19 @@ export const testFeedback = onRequest({ cors: true }, async (req, res) => {
     try {
         console.log('Test feedback function triggered');
 
-        if (!CLICKSEND_USERNAME || !CLICKSEND_API_KEY) {
-            res.status(500).json({ success: false, message: 'ClickSend credentials not configured' });
+        if (!!TELNYX_API_KEY || !TELNYX_FROM_NUMBER) {
+            res.status(500).json({ success: false, message: 'Telnyx credentials not configured' });
             return;
         }
 
-        const testPhone = process.env.TEST_PHONE || CLICKSEND_MANAGER_PHONE;
+        const testPhone = process.env.TEST_PHONE || TELNYX_MANAGER_PHONE;
         const feedbackToken = `test_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
         const feedbackLink = `${FEEDBACK_BASE_URL}?token=${feedbackToken}`;
 
         const message = `TEST from ${DEALERSHIP_NAME}: Hi Test Customer, thanks for your 2024 Test Make Test Model! Share your experience: ${feedbackLink}`;
 
         console.log(`Sending test SMS to ${testPhone}`);
-        const smsSent = await sendClickSendSMS(testPhone, message);
+        const smsSent = await sendTelnyxSMS(testPhone, message);
 
         if (smsSent) {
             res.status(200).json({
@@ -200,20 +209,27 @@ export const sendManagerAlert = onRequest({ cors: true }, async (req, res) => {
         }
 
         const requestBody = req.body as ManagerAlertRequest;
-        const { customerName, customerPhone, vehicle, feedback } = requestBody;
+        const { dealerId, customerName, customerPhone, vehicle, feedback } = requestBody;
 
-        if (!CLICKSEND_USERNAME || !CLICKSEND_API_KEY) {
-            res.status(500).send('ClickSend credentials not configured');
+        if (!!TELNYX_API_KEY || !TELNYX_FROM_NUMBER) {
+            res.status(500).send('Telnyx credentials not configured');
             return;
         }
 
+        const dealerSnapshot = await admin.firestore().doc(`dealers/${dealerId}`).get();
+        if (!dealerSnapshot.exists || dealerSnapshot.data()?.status !== 'active') {
+            res.status(404).json({ success: false, message: 'Dealership not found or inactive' });
+            return;
+        }
+        const dealerData = dealerSnapshot.data() || {};
+        const managerPhone = String(dealerData.managerPhone || TELNYX_MANAGER_PHONE);
         const managerMessage = `NEGATIVE FEEDBACK ALERT: ${customerName} (${customerPhone}) for ${vehicle}. Feedback: "${feedback.substring(0, 150)}..."`;
 
         console.log(`Sending manager alert: ${managerMessage}`);
-        const smsSent = await sendClickSendSMS(CLICKSEND_MANAGER_PHONE, managerMessage);
+        const smsSent = await sendTelnyxSMS(managerPhone, managerMessage, String(dealerData.telnyxFromNumber || TELNYX_FROM_NUMBER));
 
         if (smsSent) {
-            const alertsRef = admin.firestore().collection('manager_alerts');
+            const alertsRef = admin.firestore().collection(`dealers/${dealerId}/manager_alerts`);
             await alertsRef.add({
                 type: 'negative_feedback',
                 customerName,
@@ -239,68 +255,49 @@ export const sendManagerAlert = onRequest({ cors: true }, async (req, res) => {
 });
 
 // ================ HELPER FUNCTIONS ================
-async function sendClickSendSMS(toNumber: string, message: string): Promise<boolean> {
+async function sendTelnyxSMS(toNumber: string, message: string, fromNumber = TELNYX_FROM_NUMBER): Promise<boolean> {
     try {
-        if (!CLICKSEND_USERNAME || !CLICKSEND_API_KEY) {
-            console.error('Missing ClickSend credentials');
+        if (!TELNYX_API_KEY || !fromNumber) {
+            console.error('Missing Telnyx API key or sending number');
             return false;
         }
 
-        const cleanNumber = toNumber.replace(/\D/g, '');
-        if (cleanNumber.length < 10) {
+        const digits = toNumber.replace(/\\D/g, '');
+        if (digits.length < 10 || digits.length > 15) {
             console.error(`Invalid phone number: ${toNumber}`);
             return false;
         }
+        const formattedTo = toNumber.startsWith('+') ? toNumber : (digits.startsWith('1') ? `+${digits}` : `+1${digits}`);
+        const formattedFrom = fromNumber.startsWith('+') ? fromNumber : `+${fromNumber.replace(/\\D/g, '')}`;
 
-        // Format as E.164
-        const formattedNumber = cleanNumber.startsWith('1') ? `+${cleanNumber}` : `+1${cleanNumber}`;
-
-        console.log(`Attempting ClickSend SMS to ${formattedNumber}`);
-        console.log(`Message: ${message.substring(0, 50)}...`);
-
-        const response = await axios.post<ClickSendResponse>(
-            CLICKSEND_URL,
+        const response = await axios.post<TelnyxResponse>(
+            TELNYX_URL,
+            { from: formattedFrom, to: formattedTo, text: message },
             {
-                messages: [{
-                    source: 'firebase',
-                    body: message,
-                    to: formattedNumber
-                }]
-            },
-            {
-                auth: {
-                    username: CLICKSEND_USERNAME,
-                    password: CLICKSEND_API_KEY
-                },
                 headers: {
+                    Authorization: `Bearer ${TELNYX_API_KEY}`,
                     'Content-Type': 'application/json'
                 },
                 timeout: 15000
             }
         );
 
-        console.log(`ClickSend Response:`, JSON.stringify(response.data, null, 2));
-
-        const success = response.data.response_code === 'SUCCESS';
-        if (success) {
-            console.log(`✓ SMS sent successfully to ${formattedNumber}`);
-        } else {
-            console.error(`✗ ClickSend returned non-success: ${response.data.response_code}`);
+        const messageId = response.data?.data?.id;
+        if (!messageId) {
+            console.error('Telnyx response did not include a message ID', response.data?.errors);
+            return false;
         }
-
-        return success;
-
+        console.log(`Telnyx accepted message ${messageId} for ${formattedTo}`);
+        return true;
     } catch (error: unknown) {
         if (axios.isAxiosError(error)) {
-            console.error('ClickSend API Error:', {
+            console.error('Telnyx API Error:', {
                 status: error.response?.status,
-                statusText: error.response?.statusText,
-                data: JSON.stringify(error.response?.data, null, 2),
+                data: JSON.stringify(error.response?.data),
                 message: error.message
             });
         } else {
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            console.error('ClickSend Error:', errorMessage);
+            console.error('Telnyx Error:', error instanceof Error ? error.message : 'Unknown error');
         }
         return false;
     }
@@ -417,3 +414,5 @@ function mapDrivetrain(transmission?: string): string {
 
     return 'FWD';
 }
+
+export { createDealer, inviteDealerMember, acceptDealerInvite, listMyDealers, decodeVehicleVin, saveInventoryVehicle, createMetaInventoryFeed, metaInventoryFeed } from "./dealers";

@@ -24,7 +24,7 @@ export default async function handler(req, res) {
     // Telnyx SMS to the dealership, plus an acknowledgement to the applicant.
     const applicantPhone = String(formData.mobilePhone || "");
     const normalizedApplicantPhone = applicantPhone.startsWith("+") ? applicantPhone :
-      (applicantPhone.replace(/\\D/g, "").startsWith("1") ? `+${applicantPhone.replace(/\\D/g, "")}` : `+1${applicantPhone.replace(/\\D/g, "")}`);
+      (applicantPhone.replace(/\D/g, "").startsWith("1") ? `+${applicantPhone.replace(/\D/g, "")}` : `+1${applicantPhone.replace(/\D/g, "")}`);
     const smsPayload = {
       from: telnyxFromNumber,
       to: notificationPhone,

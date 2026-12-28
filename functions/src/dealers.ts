@@ -350,10 +350,10 @@ export const createR2VehicleUpload = onCall({ timeoutSeconds: 15 }, async (reque
     .join("&");
   const canonicalRequest = [
     "PUT", canonicalUri, canonicalQuery, `host:${host}`, "", "host", "UNSIGNED-PAYLOAD"
-  ].join("\\n");
+  ].join("\n");
   const stringToSign = [
     "AWS4-HMAC-SHA256", amzDate, scope, sha256(canonicalRequest)
-  ].join("\\n");
+  ].join("\n");
   const dateKey = hmac(`AWS4${secretAccessKey}`, dateStamp);
   const regionKey = hmac(dateKey, region);
   const serviceKey = hmac(regionKey, service);

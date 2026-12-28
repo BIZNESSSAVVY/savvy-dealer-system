@@ -183,7 +183,7 @@ const Financing = () => {
 
       // Send notifications via API endpoint
       try {
-        const response = await fetch('/api/send-financing', {
+        const response = await fetch('https://us-central1-savvy-ds-49b12.cloudfunctions.net/sendFinancingNotifications', {
           method: 'POST',
           headers: { 
             'Content-Type': 'application/json',

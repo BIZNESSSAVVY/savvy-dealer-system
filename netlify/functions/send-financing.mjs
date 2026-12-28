@@ -48,7 +48,7 @@ export const handler = async (event) => {
         })
       }).then((response) => { if (!response.ok) throw new Error(`Telnyx failed: ${response.status}`); })
     ];
-    if (applicantPhone) smsTasks.push(
+    if (applicantPhone && body.textConsentAcknowledged === true) smsTasks.push(
       fetch("https://api.telnyx.com/v2/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${telnyxApiKey}` },

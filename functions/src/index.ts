@@ -27,7 +27,6 @@ const FEEDBACK_BASE_URL = `${APP_BASE_URL}/feedback`;
 
 const TELNYX_API_KEY = process.env.TELNYX_API_KEY || '';
 const TELNYX_FROM_NUMBER = process.env.TELNYX_FROM_NUMBER || '';
-const TELNYX_MANAGER_PHONE = process.env.MANAGER_PHONE || '';
 
 // ================ SEND REVIEW LINK (CALLED IMMEDIATELY) ================
 export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
@@ -78,7 +77,7 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
         }
         const dealerData = dealerSnapshot.data() || {};
         const dealerName = String(dealerData.name || DEALERSHIP_NAME);
-        const feedbackPageUrl = dealerData.websiteUrl ? `${String(dealerData.websiteUrl).replace(/\/$/, '')}/feedback` : FEEDBACK_BASE_URL;
+        const feedbackPageUrl = FEEDBACK_BASE_URL;
         const feedbackLink = `${feedbackPageUrl}?dealerId=${encodeURIComponent(dealerId)}&token=${feedbackToken}`;
         const senderNumber = String(dealerData.telnyxFromNumber || TELNYX_FROM_NUMBER);
         if (!senderNumber) {

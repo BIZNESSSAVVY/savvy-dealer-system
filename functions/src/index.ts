@@ -227,7 +227,7 @@ export const sendManagerAlert = onRequest({ cors: true }, async (req, res) => {
         }
 
         const requestBody = req.body as ManagerAlertRequest;
-        const { dealerId, customerName, customerPhone, vehicle, feedback } = requestBody;
+        const { dealerId, soldVehicleId, feedbackToken, customerName, customerPhone, vehicle, feedback } = requestBody;
 
         if (!dealerId || !soldVehicleId || !feedbackToken || !TELNYX_API_KEY) {
             res.status(400).send('Dealer, sale, feedback token, and Telnyx configuration are required');

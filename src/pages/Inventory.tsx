@@ -10,11 +10,11 @@ import { Card, CardContent } from "@/components/ui/card";
 import VehicleCard from "@/components/VehicleCard";
 import { Vehicle } from "@/types/vehicle";
 import { db } from "@/firebaseConfig";
+import { PUBLIC_DEALER_ID } from "@/lib/dealerConfig";
 import { collection, onSnapshot, query, orderBy, CollectionReference } from "firebase/firestore";
 
 type VehicleData = Omit<Vehicle, 'id'>;
 
-const vehiclesCollectionRef = collection(db, "vehicles") as CollectionReference<VehicleData>;
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; error: string | null }> {
   state = { hasError: false, error: null };
@@ -58,7 +58,8 @@ const Inventory = () => {
   useEffect(() => {
     setLoading(true);
     setError(null);
-    
+    if (!PUBLIC_DEALER_ID) { setError("This dealership website has not been configured yet."); setLoading(false); return; }
+    const vehiclesCollectionRef = collection(db, "dealers", PUBLIC_DEALER_ID, "inventory") as CollectionReference<VehicleData>;
     const q = query(vehiclesCollectionRef, orderBy("year", "desc"));
 
     const unsubscribe = onSnapshot(q, 

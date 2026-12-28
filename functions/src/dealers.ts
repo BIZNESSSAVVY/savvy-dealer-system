@@ -658,7 +658,7 @@ export const createR2VehicleUpload = onCall({ timeoutSeconds: 15 }, async (reque
     ["X-Amz-Credential", credential],
     ["X-Amz-Date", amzDate],
     ["X-Amz-Expires", "300"],
-    ["X-Amz-SignedHeaders", "host"]
+    ["X-Amz-SignedHeaders", "content-type;host"]
   ];
   const canonicalQuery = params
     .map(([key, value]) => [awsEncode(key), awsEncode(value)] as [string, string])
@@ -666,7 +666,7 @@ export const createR2VehicleUpload = onCall({ timeoutSeconds: 15 }, async (reque
     .map(([key, value]) => `${key}=${value}`)
     .join("&");
   const canonicalRequest = [
-    "PUT", canonicalUri, canonicalQuery, `host:${host}`, "", "host", "UNSIGNED-PAYLOAD"
+    "PUT", canonicalUri, canonicalQuery, `content-type:${contentType}`, `host:${host}`, "", "content-type;host", "UNSIGNED-PAYLOAD"
   ].join("\n");
   const stringToSign = [
     "AWS4-HMAC-SHA256", amzDate, scope, sha256(canonicalRequest)

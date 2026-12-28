@@ -154,25 +154,11 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
 });
 
 // ================ FACEBOOK FEED ================
-export const facebookFeed = onRequest(async (req, res) => {
-    try {
-        const snapshot = await admin.firestore().collection('vehicles').get();
-        const vehicles: Vehicle[] = snapshot.docs.map(doc => ({
-            id: doc.id,
-            ...doc.data()
-        } as Vehicle));
-
-        const xml = generateFacebookFeed(vehicles);
-
-        res.set('Content-Type', 'application/xml');
-        res.set('Cache-Control', 'public, max-age=3600');
-        res.status(200).send(xml);
-
-    } catch (error: unknown) {
-        const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-        console.error('Feed error:', errorMessage);
-        res.status(500).send('Error generating feed');
-    }
+export const facebookFeed = onRequest(async (_req, res) => {
+    res.status(410).json({
+        success: false,
+        message: "The shared inventory feed has been retired. Create a dealer-specific Meta inventory feed from the dealership dashboard."
+    });
 });
 
 // ================ TEST FEEDBACK FUNCTION ================

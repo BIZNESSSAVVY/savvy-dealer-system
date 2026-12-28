@@ -345,7 +345,7 @@ export const createR2VehicleUpload = onCall({ timeoutSeconds: 15 }, async (reque
   ];
   const canonicalQuery = params
     .map(([key, value]) => [awsEncode(key), awsEncode(value)] as [string, string])
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([key, value]) => `${key}=${value}`)
     .join("&");
   const canonicalRequest = [

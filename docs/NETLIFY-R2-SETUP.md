@@ -61,3 +61,7 @@ Previously uploaded Firebase Storage images remain referenced by their existing 
 ## Credential hygiene
 
 Local `.env` files are ignored by Git. The repository previously contained old ClickSend environment files; deleting them from the active branch does not erase earlier Git history. Rotate those old credentials and review repository history/access before production launch.
+
+## Public inventory access
+
+Raw inventory documents are now readable only by active dealership members. Public inventory, vehicle-detail, and financing pages use the Firebase Functions `getPublicInventory` and `getPublicVehicle` endpoints instead. Those endpoints return an explicit display-field allowlist and exclude internal dealership fields. Do not restore public Firestore read access to the raw inventory collection.

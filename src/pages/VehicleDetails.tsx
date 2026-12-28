@@ -6,6 +6,7 @@ import { ChevronLeft, Calendar, Gauge, Fuel, Phone, MessageCircle, Calculator, C
 
 // FIREBASE IMPORTS
 import { db } from '@/firebaseConfig';
+import { PUBLIC_DEALER_ID } from '@/lib/dealerConfig';
 import { doc, getDoc, DocumentSnapshot, DocumentData } from 'firebase/firestore';
 
 // UI COMPONENT IMPORTS
@@ -69,9 +70,10 @@ const VehicleDetails = () => {
         const fetchVehicle = async () => {
             setLoading(true);
             setError(null);
+            if (!PUBLIC_DEALER_ID) { setError("This dealership website has not been configured yet."); setLoading(false); return; }
 
             try {
-                const docRef = doc(db, "vehicles", id);
+                const docRef = doc(db, "dealers", PUBLIC_DEALER_ID, "inventory", id);
                 const docSnap: DocumentSnapshot<DocumentData> = await getDoc(docRef);
 
                 if (docSnap.exists()) {

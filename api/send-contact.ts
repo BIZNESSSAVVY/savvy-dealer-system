@@ -13,12 +13,12 @@ export default async function handler(req, res) {
   const notificationPhone = process.env.NOTIFICATION_PHONE;
   const notificationEmail = process.env.NOTIFICATION_EMAIL; // Updated to use environment variable
 
-  if (!dealerId || !telnyxApiKey || !telnyxFromNumber || !notificationPhone || !clicksUsername || !clicksApiKey) {
+  if (!dealerId || !telnyxApiKey || !telnyxFromNumber || !notificationPhone) {
     return res.status(500).json({ error: "Missing environment variables" });
   }
 
   try {
-    const authString = Buffer.from(`${clicksUsername}:${clicksApiKey}`).toString('base64');
+    const authString = clicksUsername && clicksApiKey ? Buffer.from(`${clicksUsername}:${clicksApiKey}`).toString('base64') : null;
 
     // Telnyx SMS to the dealership, plus an acknowledgement to the customer.
     const managerSmsPayload = {
@@ -84,31 +84,27 @@ export default async function handler(req, res) {
     }) : null;
     const customerSmsData = customerSmsResponse ? await customerSmsResponse.json() : null;
 
-    // Send Email
-    const emailResponse = await fetch("https://rest.clicksend.com/v3/email/send", {
+    // Email is optional and remains separate from Telnyx SMS.
+    const emailResponse = notificationEmail && authString ? await fetch("https://rest.clicksend.com/v3/email/send", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "Authorization": `Basic ${authString}`
       },
       body: JSON.stringify(emailPayload)
-    });
-
-    const emailData = await emailResponse.json();
+    }) : null;
+    const emailData = emailResponse ? await emailResponse.json() : null;
 
     const responseDetails = {
       sms: { status: smsResponse.status, body: smsData },
       customerSms: customerSmsResponse ? { status: customerSmsResponse.status, body: customerSmsData } : { status: "not-requested" },
-      email: {
-        status: emailResponse.status,
-        body: emailData
-      }
+      email: emailResponse ? { status: emailResponse.status, body: emailData } : { status: "not-configured" }
     };
 
     console.log("Notification response:", JSON.stringify(responseDetails, null, 2));
 
     const smsSuccess = smsResponse.ok && (!customerSmsResponse || customerSmsResponse.ok);
-    const emailSuccess = emailResponse.ok;
+    const emailSuccess = !emailResponse || emailResponse.ok;
 
     if (!smsSuccess || !emailSuccess) {
       return res.status(500).json({

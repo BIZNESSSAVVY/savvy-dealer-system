@@ -45,6 +45,7 @@ export const createDealer = onCall(async (request) => {
     name,
     phone: managerPhone,
     managerPhone,
+    managerEmail: clean(user.token.email, 254).toLowerCase(),
     websiteUrl,
     googleReviewUrl,
     createdBy: user.uid,
@@ -364,6 +365,131 @@ export const getPublicVehicle = onRequest({ cors: true, maxInstances: 20 }, asyn
   }
 });
 
+
+
+function normalizePhone(value: unknown): string {
+  const raw = clean(value, 40);
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length < 10 || digits.length > 15) return "";
+  return raw.startsWith("+") ? `+${digits}` : (digits.startsWith("1") ? `+${digits}` : `+1${digits}`);
+}
+function escapeEmailHtml(value: unknown): string {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[char] ?? char);
+}
+async function enforceNotificationLimit(dealerId: string, request: { ip?: string }) {
+  const ip = request.ip || "unknown";
+  const bucket = Math.floor(Date.now() / (15 * 60 * 1000));
+  const ref = db.doc(`dealers/${dealerId}/notification_rate_limits/${hashToken(ip)}_${bucket}`);
+  await db.runTransaction(async (transaction) => {
+    const current = await transaction.get(ref);
+    const count = Number(current.data()?.count || 0);
+    if (count >= 8) throw new HttpsError("resource-exhausted", "Too many notification attempts. Please try again later.");
+    transaction.set(ref, {
+      count: count + 1,
+      expiresAt: new Date((bucket + 2) * 15 * 60 * 1000),
+      updatedAt: FieldValue.serverTimestamp()
+    }, { merge: true });
+  });
+}
+async function sendDealerSms(to: string, message: string) {
+  const apiKey = process.env.TELNYX_API_KEY || "";
+  const from = process.env.TELNYX_FROM_NUMBER || "";
+  if (!apiKey || !from || !to) throw new Error("Telnyx is not configured for this dealership.");
+  const response = await fetch("https://api.telnyx.com/v2/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ from, to, text: message })
+  });
+  if (!response.ok) throw new Error(`Telnyx delivery failed with status ${response.status}`);
+}
+async function sendDealerEmail(to: string, subject: string, textBody: string, htmlBody?: string) {
+  const apiKey = process.env.RESEND_API_KEY || "";
+  const from = process.env.RESEND_FROM_EMAIL || "";
+  if (!apiKey || !from || !to) throw new Error("Resend is not configured for this dealership.");
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ from, to: [to], subject, text: textBody, ...(htmlBody ? { html: htmlBody } : {}) })
+  });
+  if (!response.ok) throw new Error(`Resend delivery failed with status ${response.status}`);
+}
+
+/** Routes contact notifications to the selected dealership's own manager. */
+export const sendContactNotifications = onRequest({ cors: true, maxInstances: 20 }, async (req, res) => {
+  if (req.method !== "POST") { res.status(405).json({ error: "Method not allowed" }); return; }
+  const dealerId = clean(req.body?.dealerId, 128);
+  const name = clean(req.body?.name, 120);
+  const email = clean(req.body?.email, 254).toLowerCase();
+  const phone = normalizePhone(req.body?.phone);
+  const subject = clean(req.body?.subject, 160);
+  const message = clean(req.body?.message, 3000);
+  const preferredContact = clean(req.body?.preferredContact, 40).toLowerCase();
+  if (!dealerId || !name || (!email && !phone) || !message) {
+    res.status(400).json({ error: "Name, contact details, and a message are required." }); return;
+  }
+  try {
+    await enforceNotificationLimit(dealerId, req);
+    const dealerSnapshot = await db.doc(`dealers/${dealerId}`).get();
+    const dealer = dealerSnapshot.data();
+    if (!dealerSnapshot.exists || dealer?.status !== "active") { res.status(404).json({ error: "Dealership not found." }); return; }
+    const managerPhone = normalizePhone(dealer.managerPhone);
+    const managerEmail = clean(dealer.managerEmail || dealer.ownerEmail, 254).toLowerCase();
+    const dealerName = clean(dealer.name, 100);
+    const tasks: Promise<unknown>[] = [];
+    if (managerPhone) tasks.push(sendDealerSms(managerPhone,
+      `New contact request for ${dealerName}. Name: ${name}. Phone: ${phone || "Not provided"}. Email: ${email || "Not provided"}. Subject: ${subject || "General inquiry"}. Message: ${message}`));
+    if (managerEmail) tasks.push(sendDealerEmail(managerEmail, `New contact request — ${subject || "General inquiry"}`,
+      `New contact request for ${dealerName}. Name: ${name}. Email: ${email}. Phone: ${phone}. Subject: ${subject}. Preferred contact: ${preferredContact}. Message: ${message}`,
+      `<h2>New contact request</h2><p><b>Dealership:</b> ${escapeEmailHtml(dealerName)}</p><p><b>Name:</b> ${escapeEmailHtml(name)}</p><p><b>Email:</b> ${escapeEmailHtml(email)}</p><p><b>Phone:</b> ${escapeEmailHtml(phone)}</p><p><b>Subject:</b> ${escapeEmailHtml(subject)}</p><p><b>Message:</b><br>${escapeEmailHtml(message)}</p>`));
+    if (preferredContact === "text" && phone) tasks.push(sendDealerSms(phone, `Thanks ${name}. We received your message and the ${dealerName} team will follow up.`));
+    if (preferredContact === "email" && email) tasks.push(sendDealerEmail(email, `We received your message — ${dealerName}`,
+      `Hi ${name}, thank you for contacting ${dealerName}. We received your message and the team will follow up using your preferred contact method.`));
+    await Promise.all(tasks);
+    res.status(200).json({ success: true });
+  } catch (error) {
+    if (error instanceof HttpsError && error.code === "resource-exhausted") { res.status(429).json({ error: error.message }); return; }
+    console.error("Contact notification failed:", error instanceof Error ? error.message : "Unknown error");
+    res.status(502).json({ error: "Notifications could not be delivered. Your contact request remains saved." });
+  }
+});
+
+/** Sends only generic financing alerts; no applicant identity or financial data is sent by email/SMS. */
+export const sendFinancingNotifications = onRequest({ cors: true, maxInstances: 20 }, async (req, res) => {
+  if (req.method !== "POST") { res.status(405).json({ error: "Method not allowed" }); return; }
+  const dealerId = clean(req.body?.dealerId, 128);
+  const applicantPhone = normalizePhone(req.body?.mobilePhone);
+  const applicantEmail = clean(req.body?.email, 254).toLowerCase();
+  const textConsent = req.body?.textConsentAcknowledged === true;
+  if (!dealerId || req.body?.consentAcknowledged !== true) {
+    res.status(400).json({ error: "Dealership and applicant consent are required." }); return;
+  }
+  try {
+    await enforceNotificationLimit(dealerId, req);
+    const dealerSnapshot = await db.doc(`dealers/${dealerId}`).get();
+    const dealer = dealerSnapshot.data();
+    if (!dealerSnapshot.exists || dealer?.status !== "active") { res.status(404).json({ error: "Dealership not found." }); return; }
+    const managerPhone = normalizePhone(dealer.managerPhone);
+    const managerEmail = clean(dealer.managerEmail || dealer.ownerEmail, 254).toLowerCase();
+    const dealerName = clean(dealer.name, 100);
+    const tasks: Promise<unknown>[] = [];
+    if (managerPhone) tasks.push(sendDealerSms(managerPhone,
+      `A financing application was submitted to ${dealerName}. Sign in to the secure dealership dashboard to review it.`));
+    if (managerEmail) tasks.push(sendDealerEmail(managerEmail, `New financing application — ${dealerName}`,
+      `A financing application was submitted to ${dealerName}. Sign in to the secure dealership dashboard to review it. This notification contains no applicant identity or financial information.`));
+    if (textConsent && applicantPhone) tasks.push(sendDealerSms(applicantPhone,
+      `Thank you. ${dealerName} received your financing application. The dealership team will contact you about next steps.`));
+    if (applicantEmail) tasks.push(sendDealerEmail(applicantEmail, `We received your financing application — ${dealerName}`,
+      `Thank you. ${dealerName} received your financing application. The dealership team will contact you about next steps. For your privacy, this email contains no copy of your application or sensitive identity or financial details.`));
+    await Promise.all(tasks);
+    res.status(200).json({ success: true });
+  } catch (error) {
+    if (error instanceof HttpsError && error.code === "resource-exhausted") { res.status(429).json({ error: error.message }); return; }
+    console.error("Financing notification failed:", error instanceof Error ? error.message : "Unknown error");
+    res.status(502).json({ error: "Notifications could not be delivered. Your application remains saved securely." });
+  }
+});
 
 /** Public feedback lookup returns only the sale details needed to render the feedback page. */
 export const getFeedbackDetails = onRequest({ cors: true, maxInstances: 20 }, async (req, res) => {

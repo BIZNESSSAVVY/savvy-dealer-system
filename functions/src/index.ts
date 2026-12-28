@@ -145,44 +145,49 @@ export const facebookFeed = onRequest(async (_req, res) => {
 // ================ TEST FEEDBACK FUNCTION ================
 export const testFeedback = onRequest({ cors: true }, async (req, res) => {
     try {
-        console.log('Test feedback function triggered');
-
-        if (!TELNYX_API_KEY || !TELNYX_FROM_NUMBER) {
-            res.status(500).json({ success: false, message: 'Telnyx credentials not configured' });
+        if (req.method !== "POST") {
+            res.status(405).json({ success: false, message: "Method not allowed" });
             return;
         }
-
-        const testPhone = process.env.TEST_PHONE || TELNYX_MANAGER_PHONE;
-        const feedbackToken = `test_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-        const feedbackLink = `${FEEDBACK_BASE_URL}?token=${feedbackToken}`;
-
-        const message = `TEST from ${DEALERSHIP_NAME}: Hi Test Customer, thanks for your 2024 Test Make Test Model! Share your experience: ${feedbackLink}`;
-
-        console.log(`Sending test SMS to ${testPhone}`);
-        const smsSent = await sendTelnyxSMS(testPhone, message);
-
-        if (smsSent) {
-            res.status(200).json({
-                success: true,
-                message: `Test SMS sent to ${testPhone}`,
-                content: message,
-                link: feedbackLink
-            });
-        } else {
-            res.status(500).json({
-                success: false,
-                message: 'Failed to send test SMS'
-            });
+        const authHeader = String(req.headers.authorization || "");
+        const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
+        if (!idToken) { res.status(401).json({ success: false, message: "Authentication required" }); return; }
+        const authenticatedUser = await admin.auth().verifyIdToken(idToken);
+        const dealerId = String(req.body?.dealerId || "").trim();
+        if (!dealerId) { res.status(400).json({ success: false, message: "Dealership is required" }); return; }
+        const dealerRef = admin.firestore().doc(`dealers/${dealerId}`);
+        const [dealerSnapshot, membership] = await Promise.all([
+            dealerRef.get(),
+            dealerRef.collection("members").doc(authenticatedUser.uid).get()
+        ]);
+        const dealerData = dealerSnapshot.data() || {};
+        if (!dealerSnapshot.exists || dealerData.status !== "active") {
+            res.status(404).json({ success: false, message: "Dealership not found or inactive" });
+            return;
         }
-
+        if (!membership.exists || membership.data()?.active !== true ||
+            !["owner", "admin"].includes(String(membership.data()?.role))) {
+            res.status(403).json({ success: false, message: "Only dealership owners and admins can send test messages" });
+            return;
+        }
+        const testPhone = String(dealerData.managerPhone || process.env.TEST_PHONE || "");
+        const senderNumber = String(dealerData.telnyxFromNumber || TELNYX_FROM_NUMBER);
+        if (!TELNYX_API_KEY || !senderNumber || !testPhone) {
+            res.status(503).json({ success: false, message: "Telnyx test destination or sender is not configured" });
+            return;
+        }
+        const feedbackLink = `${FEEDBACK_BASE_URL}?dealerId=${encodeURIComponent(dealerId)}&token=test`;
+        const message = `TEST from ${String(dealerData.name || DEALERSHIP_NAME)}: Your dealership SMS notifications are connected. ${feedbackLink}`;
+        const smsSent = await sendTelnyxSMS(testPhone, message, senderNumber);
+        if (!smsSent) {
+            res.status(502).json({ success: false, message: "Telnyx did not accept the test message" });
+            return;
+        }
+        res.status(200).json({ success: true, message: `Test SMS sent to the dealership manager number ending ${testPhone.slice(-4)}` });
     } catch (error: unknown) {
-        const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-        console.error('Test error:', errorMessage);
-        res.status(500).json({
-            success: false,
-            message: 'Test failed',
-            error: errorMessage
-        });
+        const errorMessage = error instanceof Error ? error.message : "Unknown error";
+        console.error("Test feedback error:", errorMessage);
+        res.status(500).json({ success: false, message: "Test failed" });
     }
 });
 

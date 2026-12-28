@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useToast } from '@/hooks/use-toast';
 import { Lock, Mail, Loader2, Car } from 'lucide-react';
+import { Link } from 'react-router-dom';
 
 const AdminLogin = () => {
     const [email, setEmail] = useState('');
@@ -195,6 +196,7 @@ const AdminLogin = () => {
                             </Button>
                         </form>
 
+                        <div className="mt-4 text-center text-sm">New dealership? <Link to="/admin/register" className="font-semibold text-primary underline">Register your dealership</Link></div>
                         {/* Additional Info */}
                         <div className="mt-6 text-center">
                             <p className="text-xs text-muted-foreground">

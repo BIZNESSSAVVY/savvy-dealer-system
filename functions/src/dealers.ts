@@ -361,6 +361,125 @@ export const getPublicVehicle = onRequest({ cors: true, maxInstances: 20 }, asyn
   }
 });
 
+
+/** Public feedback lookup returns only the sale details needed to render the feedback page. */
+export const getFeedbackDetails = onRequest({ cors: true, maxInstances: 20 }, async (req, res) => {
+  if (req.method !== "GET") { res.status(405).json({ error: "Method not allowed" }); return; }
+  const dealerId = clean(req.query.dealerId, 128);
+  const token = clean(req.query.token, 128);
+  if (!dealerId || token.length < 24) { res.status(400).json({ error: "A valid feedback link is required." }); return; }
+  try {
+    const dealerRef = db.doc(`dealers/${dealerId}`);
+    const dealer = await dealerRef.get();
+    if (!dealer.exists || dealer.data()?.status !== "active") { res.status(404).json({ error: "Dealership not found." }); return; }
+    const matches = await dealerRef.collection("sold_vehicles").where("feedbackToken", "==", token).limit(1).get();
+    if (matches.empty) { res.status(404).json({ error: "This feedback link is invalid or expired." }); return; }
+    const sale = matches.docs[0];
+    const data = sale.data();
+    if (data.feedbackSubmitted === true) { res.status(409).json({ error: "Feedback has already been submitted." }); return; }
+    res.set("Cache-Control", "no-store");
+    res.status(200).json({
+      saleId: sale.id,
+      dealerName: clean(dealer.data()?.name, 100),
+      vehicle: [data.year, data.make, data.model].filter(Boolean).join(" ")
+    });
+  } catch (error) {
+    console.error("Feedback lookup failed:", error instanceof Error ? error.message : "Unknown error");
+    res.status(500).json({ error: "Unable to load this feedback form." });
+  }
+});
+
+/** Accepts one feedback submission per sale token and creates the manager alert server-side. */
+export const submitCustomerFeedback = onRequest({ cors: true, maxInstances: 20 }, async (req, res) => {
+  if (req.method !== "POST") { res.status(405).json({ error: "Method not allowed" }); return; }
+  const dealerId = clean(req.body?.dealerId, 128);
+  const saleId = clean(req.body?.saleId, 128);
+  const token = clean(req.body?.token, 128);
+  const sentiment = clean(req.body?.sentiment, 20);
+  const feedbackText = clean(req.body?.feedbackText, 2000);
+  if (!dealerId || !saleId || token.length < 24 ||
+      !["positive", "neutral", "negative"].includes(sentiment) ||
+      (sentiment !== "positive" && !feedbackText)) {
+    res.status(400).json({ error: "A valid feedback selection and response are required." });
+    return;
+  }
+  try {
+    const dealerRef = db.doc(`dealers/${dealerId}`);
+    const saleRef = dealerRef.collection("sold_vehicles").doc(saleId);
+    const [dealer, sale] = await Promise.all([dealerRef.get(), saleRef.get()]);
+    if (!dealer.exists || dealer.data()?.status !== "active" || !sale.exists ||
+        sale.data()?.feedbackToken !== token) {
+      res.status(404).json({ error: "This feedback link is invalid or expired." });
+      return;
+    }
+    const saleData = sale.data() || {};
+    if (saleData.feedbackSubmitted === true) {
+      res.status(409).json({ error: "Feedback has already been submitted." });
+      return;
+    }
+    await db.runTransaction(async (transaction) => {
+      const current = await transaction.get(saleRef);
+      const currentData = current.data();
+      if (!current.exists || currentData?.feedbackToken !== token || currentData.feedbackSubmitted === true) {
+        throw new Error("FEEDBACK_ALREADY_SUBMITTED");
+      }
+      transaction.update(saleRef, {
+        feedbackSubmitted: true,
+        feedbackSentiment: sentiment,
+        feedbackText: sentiment === "positive" ? "" : feedbackText,
+        feedbackSubmittedAt: FieldValue.serverTimestamp(),
+        status: sentiment === "positive" ? "google_redirected" : "needs_followup"
+      });
+    });
+
+    let smsSent = false;
+    if (sentiment === "negative") {
+      const dealerData = dealer.data() || {};
+      const managerPhone = clean(dealerData.managerPhone, 40);
+      const fromNumber = process.env.TELNYX_FROM_NUMBER || "";
+      const apiKey = process.env.TELNYX_API_KEY || "";
+      if (managerPhone && fromNumber && apiKey) {
+        try {
+          const digits = managerPhone.replace(/\D/g, "");
+          const to = managerPhone.startsWith("+") ? managerPhone : (digits.startsWith("1") ? `+${digits}` : `+1${digits}`);
+          const response = await fetch("https://api.telnyx.com/v2/messages", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+            body: JSON.stringify({
+              from: fromNumber,
+              to,
+              text: `Negative customer feedback for ${clean(dealerData.name, 100)}. ${[saleData.year, saleData.make, saleData.model].filter(Boolean).join(" ")}. Sign in to the dealership dashboard to review the feedback.`
+            })
+          });
+          smsSent = response.ok;
+        } catch (error) {
+          console.error("Manager feedback SMS failed:", error instanceof Error ? error.message : "Unknown error");
+        }
+      }
+      await dealerRef.collection("manager_alerts").add({
+        type: "negative_feedback",
+        customerName: clean(saleData.customerName, 120),
+        customerPhone: clean(saleData.customerPhone, 40),
+        vehicle: [saleData.year, saleData.make, saleData.model].filter(Boolean).join(" "),
+        feedback: feedbackText,
+        createdAt: FieldValue.serverTimestamp(),
+        status: "unread",
+        priority: "high",
+        smsSent
+      });
+    }
+    res.set("Cache-Control", "no-store");
+    res.status(200).json({ success: true, smsSent });
+  } catch (error) {
+    if (error instanceof Error && error.message === "FEEDBACK_ALREADY_SUBMITTED") {
+      res.status(409).json({ error: "Feedback has already been submitted." });
+      return;
+    }
+    console.error("Feedback submission failed:", error instanceof Error ? error.message : "Unknown error");
+    res.status(500).json({ error: "Unable to submit feedback. Please try again." });
+  }
+});
+
 /** Issues a short-lived, dealer-scoped R2 PUT URL after checking inventory permissions. */
 export const createR2VehicleUpload = onCall({ timeoutSeconds: 15 }, async (request) => {
   const user = requireUser(request);

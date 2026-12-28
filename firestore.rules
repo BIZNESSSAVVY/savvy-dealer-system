@@ -23,7 +23,7 @@ service cloud.firestore {
       match /invitations/{inviteId} { allow read, write: if false; }
       match /activity/{activityId} { allow read: if manager(dealerId); allow write: if false; }
       match /inventory/{vehicleId} {
-        allow read: if true;
+        allow read: if member(dealerId);
         allow create, update, delete: if role(dealerId) in ['owner', 'admin', 'inventory'];
       }
       match /sold_vehicles/{saleId} {

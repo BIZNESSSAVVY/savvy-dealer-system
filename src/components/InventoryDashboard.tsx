@@ -5,13 +5,13 @@ import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
-import { v4 as uuidv4 } from 'uuid';
 
 
 // FIREBASE IMPORTS
-import { db, storage } from '@/firebaseConfig';
+import { auth, db, functions } from '@/firebaseConfig';
+import { useDealer } from '@/contexts/DealerContext';
 import { collection, doc, getDocs, deleteDoc, updateDoc, setDoc, query, where, orderBy, limit, addDoc } from 'firebase/firestore';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { httpsCallable } from 'firebase/functions';
 
 // Shadcn/UI Imports
 import { Card, CardHeader, CardTitle, CardContent, CardDescription } from '@/components/ui/card';
@@ -37,6 +37,7 @@ import { CustomerInteractionDashboard } from '@/pages/admin/CustomerInteractionD
 
 // ADD THIS NEW FUNCTION - Place it right before the InventoryDashboard component
 const sendReviewLinkToCustomer = async (soldVehicleData: {
+    dealerId: string;
     soldVehicleId: string;
     customerName: string;
     customerPhone: string;
@@ -46,11 +47,13 @@ const sendReviewLinkToCustomer = async (soldVehicleData: {
 }) => {
     try {
         // REPLACE THIS URL WITH YOUR ACTUAL CLOUD FUNCTION URL AFTER DEPLOYMENT
+        const idToken = await auth.currentUser?.getIdToken();
+        if (!idToken) throw new Error('Your session has expired. Please sign in again.');
         const response = await fetch(
             'https://us-central1-savvy-ds-49b12.cloudfunctions.net/sendReviewLink',
             {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
                 body: JSON.stringify(soldVehicleData)
             }
         );
@@ -75,8 +78,6 @@ const sendReviewLinkToCustomer = async (soldVehicleData: {
 // CONSTANTS & CONFIGURATION
 // ====================================================================
 
-const VEHICLES_COLLECTION = 'vehicles';
-const SOLD_VEHICLES_COLLECTION = 'sold_vehicles';
 const MAX_IMAGES = 10;
 const NHTSA_API_BASE = 'https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues';
 
@@ -129,14 +130,14 @@ interface NHTSAVehicleData {
 // UTILITY FUNCTIONS
 // ====================================================================
 
-const generateStockNumber = async (): Promise<string> => {
+const generateStockNumber = async (dealerId: string): Promise<string> => {
     const now = new Date();
     const year = now.getFullYear();
     const month = String(now.getMonth() + 1).padStart(2, '0');
     const prefix = `${year}-${month}-`;
 
     try {
-        const vehiclesRef = collection(db, VEHICLES_COLLECTION);
+        const vehiclesRef = collection(db, 'dealers', dealerId, 'inventory');
         const q = query(
             vehiclesRef,
             where('stockNumber', '>=', prefix),
@@ -288,6 +289,7 @@ export const InventoryDashboard: React.FC = () => {
     const [customerPhone, setCustomerPhone] = useState('');
 
     const [requestFeedback, setRequestFeedback] = useState(true);
+    const { dealerships, currentDealer, setCurrentDealer } = useDealer();
 
     const { toast } = useToast();
 
@@ -361,7 +363,8 @@ export const InventoryDashboard: React.FC = () => {
             });
 
             // 1. ADD TO sold_vehicles COLLECTION
-            const soldVehiclesRef = collection(db, 'sold_vehicles');
+            if (!currentDealer) return;
+            const soldVehiclesRef = collection(db, 'dealers', currentDealer.dealerId, 'sold_vehicles');
             const soldVehicleData = {
                 vehicleId: selectedVehicle.id,
                 customerName: customerName,
@@ -391,6 +394,7 @@ export const InventoryDashboard: React.FC = () => {
                 console.log('📱 Sending review link...');
                 
                 const reviewSent = await sendReviewLinkToCustomer({
+                    dealerId: currentDealer.dealerId,
                     soldVehicleId: soldDocRef.id,
                     customerName: customerName,
                     customerPhone: customerPhone,
@@ -421,7 +425,7 @@ export const InventoryDashboard: React.FC = () => {
             }
 
             // 3. REMOVE FROM INVENTORY
-            const vehicleRef = doc(db, 'vehicles', selectedVehicle.id);
+            const vehicleRef = doc(db, 'dealers', currentDealer.dealerId, 'inventory', selectedVehicle.id);
             await deleteDoc(vehicleRef);
             
             // 4. UPDATE STATE
@@ -895,15 +899,22 @@ export const InventoryDashboard: React.FC = () => {
     // IMAGE UPLOAD
     // ====================================================================
     
-    const uploadImages = async (files: File[], vehicleId: string): Promise<string[]> => {
-        const uploadPromises = files.map(async (file) => {
-            const fileExtension = file.name.split('.').pop() || 'jpg';
-            const fileName = `${vehicleId}/${uuidv4()}.${fileExtension}`;
-            const storageRef = ref(storage, `vehicles/${fileName}`);
-            await uploadBytes(storageRef, file);
-            return getDownloadURL(storageRef);
-        });
-        return Promise.all(uploadPromises);
+    const uploadImages = async (files: File[], vehicleId: string, dealerId: string): Promise<string[]> => {
+        const createUpload = httpsCallable<
+            { dealerId: string; vehicleId: string; contentType: string; fileSize: number },
+            { uploadUrl: string; publicUrl: string }
+        >(functions, "createR2VehicleUpload");
+        return Promise.all(files.map(async (file) => {
+            const contentType = file.type.toLowerCase();
+            const grant = await createUpload({ dealerId, vehicleId, contentType, fileSize: file.size });
+            const response = await fetch(grant.data.uploadUrl, {
+                method: "PUT",
+                headers: { "Content-Type": contentType },
+                body: file
+            });
+            if (!response.ok) throw new Error("Vehicle image upload failed. Check the R2 bucket CORS configuration.");
+            return grant.data.publicUrl;
+        }));
     };
 
     // ====================================================================
@@ -913,7 +924,8 @@ export const InventoryDashboard: React.FC = () => {
     const fetchInventory = async () => {
         setIsLoading(true);
         try {
-            const vehiclesRef = collection(db, VEHICLES_COLLECTION);
+            if (!currentDealer) { setInventory([]); setIsLoading(false); return; }
+            const vehiclesRef = collection(db, 'dealers', currentDealer.dealerId, 'inventory');
             const snapshot = await getDocs(vehiclesRef);
             
             const list: Vehicle[] = snapshot.docs.map(doc => {
@@ -956,7 +968,7 @@ export const InventoryDashboard: React.FC = () => {
 
     useEffect(() => {
         fetchInventory();
-    }, []);
+    }, [currentDealer?.dealerId]);
 
     const onAddSubmit = async (values: InventoryFormValues) => {
         if (filesToUpload.length === 0) {
@@ -966,11 +978,12 @@ export const InventoryDashboard: React.FC = () => {
         setIsSubmitting(true);
         
         try {
-            const vehiclesRef = collection(db, VEHICLES_COLLECTION);
+            if (!currentDealer) throw new Error('No dealership selected');
+            const vehiclesRef = collection(db, 'dealers', currentDealer.dealerId, 'inventory');
             const newDocRef = doc(vehiclesRef);
             const docId = newDocRef.id;
-            const stockNumber = await generateStockNumber();
-            const imageUrls = await uploadImages(filesToUpload, docId);
+            const stockNumber = await generateStockNumber(currentDealer.dealerId);
+            const imageUrls = await uploadImages(filesToUpload, docId, currentDealer.dealerId);
 
             const features = values.featuresInput 
                 ? values.featuresInput.split(',').map(f => f.trim()).filter(f => f.length > 0)
@@ -1012,11 +1025,12 @@ export const InventoryDashboard: React.FC = () => {
         setIsSubmitting(true);
         
         try {
-            const docRef = doc(db, VEHICLES_COLLECTION, currentEditingVehicle.id);
+            if (!currentDealer) throw new Error('No dealership selected');
+            const docRef = doc(db, 'dealers', currentDealer.dealerId, 'inventory', currentEditingVehicle.id);
             let finalImageUrls = existingImageUrls;
 
             if (filesToUpload.length > 0) {
-                const newUrls = await uploadImages(filesToUpload, currentEditingVehicle.id);
+                const newUrls = await uploadImages(filesToUpload, currentEditingVehicle.id, currentDealer.dealerId);
                 finalImageUrls = [...existingImageUrls, ...newUrls];
             }
 
@@ -1055,7 +1069,8 @@ export const InventoryDashboard: React.FC = () => {
         if (!window.confirm(`Delete ${vehicle.make} ${vehicle.model}? This cannot be undone.`)) return;
         
         try {
-            await deleteDoc(doc(db, VEHICLES_COLLECTION, vehicle.id));
+            if (!currentDealer) throw new Error('No dealership selected');
+            await deleteDoc(doc(db, 'dealers', currentDealer.dealerId, 'inventory', vehicle.id));
             fetchInventory();
             toast({ title: "Deleted", description: `${vehicle.make} ${vehicle.model} removed.` });
         } catch (error) {
@@ -1084,6 +1099,13 @@ export const InventoryDashboard: React.FC = () => {
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const files = Array.from(e.target.files || []);
         const totalImages = (currentEditingVehicle ? existingImageUrls.length : 0) + files.length;
+        const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
+        const invalidFile = files.find(file => !allowedTypes.has(file.type.toLowerCase()) || file.size <= 0 || file.size > 10 * 1024 * 1024);
+        if (invalidFile) {
+            toast({ title: "Unsupported image", description: "Use JPG, PNG, WebP, or AVIF images up to 10 MB each.", variant: "destructive" });
+            e.target.value = '';
+            return;
+        }
         
         if (totalImages > MAX_IMAGES) {
             toast({ title: "Limit Reached", description: `Maximum ${MAX_IMAGES} images per vehicle.`, variant: "destructive" });
@@ -1735,15 +1757,36 @@ export const InventoryDashboard: React.FC = () => {
                 </TabsList>
 
                 <TabsContent value="inventory">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                 <div>
                     <h1 className="text-4xl font-bold tracking-tight flex items-center gap-3">
                         <Car className="w-8 h-8" /> Inventory Management
                     </h1>
                     <p className="text-muted-foreground mt-2">
-                        Scan VIN barcode or enter manually. Each vehicle gets a unique stock number.
+                        {currentDealer ? `Managing ${currentDealer.name}. Scan VIN barcode or enter manually.` : "Select a dealership to manage inventory."}
                     </p>
                 </div>
+                {dealerships.length > 1 && (
+                    <div className="w-full md:w-72">
+                        <label className="text-sm font-medium mb-2 block" htmlFor="active-dealership">Active dealership</label>
+                        <Select
+                            value={currentDealer?.dealerId || ""}
+                            onValueChange={(value) => {
+                                const selected = dealerships.find((dealer) => dealer.dealerId === value);
+                                if (selected) setCurrentDealer(selected);
+                            }}
+                        >
+                            <SelectTrigger id="active-dealership">
+                                <SelectValue placeholder="Select dealership" />
+                            </SelectTrigger>
+                            <SelectContent>
+                                {dealerships.map((dealer) => (
+                                    <SelectItem key={dealer.dealerId} value={dealer.dealerId}>{dealer.name}</SelectItem>
+                                ))}
+                            </SelectContent>
+                        </Select>
+                    </div>
+                )}
             </div>
 
             {/* ADD NEW VEHICLE */}

@@ -22,6 +22,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 
 // FIREBASE IMPORTS
 import { db } from '@/firebaseConfig';
+import { useDealer } from '@/contexts/DealerContext';
 import { collection, getDocs, query, orderBy } from 'firebase/firestore';
 
 // ====================================================================
@@ -190,16 +191,18 @@ export const CustomerInteractionDashboard: React.FC = () => {
     const [isDetailDialogOpen, setIsDetailDialogOpen] = useState(false);
     
     const { toast } = useToast();
+    const { currentDealer } = useDealer();
 
     const fetchInteractions = async () => {
         setIsLoading(true);
         try {
             const allInteractions: Interaction[] = [];
+            if (!currentDealer) { setInteractions([]); setCustomerGroups([]); setIsLoading(false); return; }
 
             const [contactSnapshot, soldSnapshot, creditSnapshot] = await Promise.all([
-                getDocs(query(collection(db, 'contact_submissions'), orderBy('submittedAt', 'desc'))),
-                getDocs(query(collection(db, 'sold_vehicles'), orderBy('dateSold', 'desc'))),
-                getDocs(query(collection(db, 'creditApplications'), orderBy('submittedAt', 'desc')))
+                getDocs(query(collection(db, 'dealers', currentDealer.dealerId, 'contact_submissions'), orderBy('submittedAt', 'desc'))),
+                getDocs(query(collection(db, 'dealers', currentDealer.dealerId, 'sold_vehicles'), orderBy('dateSold', 'desc'))),
+                getDocs(query(collection(db, 'dealers', currentDealer.dealerId, 'creditApplications'), orderBy('submittedAt', 'desc')))
             ]);
 
             contactSnapshot.docs.forEach(doc => {
@@ -357,7 +360,7 @@ export const CustomerInteractionDashboard: React.FC = () => {
 
     useEffect(() => {
         fetchInteractions();
-    }, []);
+    }, [currentDealer?.dealerId]);
 
     const filteredCustomerGroups = useMemo(() => {
         let filtered = [...customerGroups];

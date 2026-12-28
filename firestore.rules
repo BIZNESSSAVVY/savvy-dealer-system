@@ -1,0 +1,94 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function member(dealerId) {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/dealers/$(dealerId)/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/dealers/$(dealerId)/members/$(request.auth.uid)).data.active == true;
+    }
+    function role(dealerId) {
+      return member(dealerId)
+        ? get(/databases/$(database)/documents/dealers/$(dealerId)/members/$(request.auth.uid)).data.role
+        : '';
+    }
+    function manager(dealerId) { return role(dealerId) in ['owner', 'admin']; }
+    match /dealers/{dealerId} {
+      allow read: if member(dealerId);
+      allow create, update, delete: if false;
+      match /members/{uid} {
+        allow read: if member(dealerId);
+        allow write: if false;
+      }
+      match /invitations/{inviteId} { allow read, write: if false; }
+      match /activity/{activityId} { allow read: if manager(dealerId); allow write: if false; }
+      match /inventory/{vehicleId} {
+        allow read: if member(dealerId);
+        allow create, update, delete: if role(dealerId) in ['owner', 'admin', 'inventory'];
+      }
+      match /sold_vehicles/{saleId} {
+        allow read: if member(dealerId);
+        allow create, update, delete: if role(dealerId) in ['owner', 'admin', 'sales'];
+      }
+      match /leads/{leadId} {
+        allow read, create, update: if role(dealerId) in ['owner', 'admin', 'sales'];
+        allow delete: if manager(dealerId);
+      }
+      match /contact_submissions/{submissionId} {
+        allow create: if request.resource.data.keys().hasOnly([
+          'name', 'email', 'phone', 'subject', 'message', 'preferredContact', 'submittedAt', 'status'
+        ]) &&
+        request.resource.data.name is string && request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 120 &&
+        request.resource.data.email is string && request.resource.data.email.size() <= 254 &&
+        request.resource.data.phone is string && request.resource.data.phone.size() <= 40 &&
+        request.resource.data.message is string && request.resource.data.message.size() > 0 &&
+        request.resource.data.message.size() <= 3000 &&
+        request.resource.data.subject is string && request.resource.data.subject.size() <= 160 &&
+        request.resource.data.preferredContact is string && request.resource.data.preferredContact.size() <= 40 &&
+        request.resource.data.submittedAt is timestamp &&
+        request.resource.data.status == 'new';
+        allow read: if role(dealerId) in ['owner', 'admin', 'sales'];
+        allow update, delete: if manager(dealerId);
+      }
+      match /creditApplications/{applicationId} {
+        allow create: if request.resource.data.keys().hasOnly([
+          'firstName', 'middleName', 'lastName', 'address1', 'address2', 'city', 'state', 'zip',
+          'ssn', 'dob', 'dlNumber', 'dlState', 'dlExp', 'mobilePhone', 'homePhone', 'email',
+          'residenceYears', 'residenceMonths', 'residenceType', 'rentMortgage', 'employer',
+          'employerType', 'monthlyIncome', 'occupation', 'employerAddress1', 'employerAddress2',
+          'employerCity', 'employerState', 'employerZip', 'workPhone', 'jobYears', 'jobMonths',
+          'vehicleToFinance', 'stockNumber', 'year', 'make', 'model', 'trim', 'vin', 'mileage',
+          'checkingAccount', 'checkingAccountNumber', 'checkingBankName', 'checkingBankAddress1',
+          'checkingBankAddress2', 'checkingBankCity', 'checkingBankState', 'checkingBankZip',
+          'checkingBankPhone', 'savingsAccount', 'savingsAccountNumber', 'savingsBankName',
+          'savingsBankAddress1', 'savingsBankAddress2', 'savingsBankCity', 'savingsBankState',
+          'savingsBankZip', 'savingsBankPhone', 'loanTerm', 'amountRequired', 'downpayment',
+          'additionalComments', 'hasCoBuyer', 'consentAcknowledged', 'textConsentAcknowledged',
+          'submittedAt'
+        ]) &&
+        request.resource.data.keys().hasAll([
+          'firstName', 'lastName', 'email', 'mobilePhone', 'ssn', 'dob',
+          'consentAcknowledged', 'submittedAt'
+        ]) &&
+        request.resource.data.firstName is string && request.resource.data.firstName.size() <= 100 &&
+        request.resource.data.lastName is string && request.resource.data.lastName.size() <= 100 &&
+        request.resource.data.email is string && request.resource.data.email.size() <= 254 &&
+        request.resource.data.mobilePhone is string && request.resource.data.mobilePhone.size() <= 40 &&
+        request.resource.data.ssn is string && request.resource.data.ssn.size() <= 11 &&
+        request.resource.data.dob is string && request.resource.data.dob.size() <= 20 &&
+        request.resource.data.additionalComments is string &&
+        request.resource.data.additionalComments.size() <= 2000 &&
+        request.resource.data.consentAcknowledged == true &&
+        request.resource.data.submittedAt is string;
+        allow read: if manager(dealerId);
+        allow update, delete: if manager(dealerId);
+      }
+      match /manager_alerts/{alertId} {
+        allow read, update: if manager(dealerId);
+        allow create, delete: if false;
+      }
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

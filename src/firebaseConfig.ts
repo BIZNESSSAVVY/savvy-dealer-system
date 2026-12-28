@@ -2,7 +2,8 @@
 import { initializeApp, getApp } from "firebase/app";
 import { getFirestore } from "firebase/firestore";
 import { getStorage } from "firebase/storage";
-import { getAuth } from "firebase/auth"; // 🎯 NEW: Auth import
+import { getAuth } from "firebase/auth";
+import { getFunctions } from "firebase/functions";
 
 // Firebase configuration
 const firebaseConfig = {
@@ -33,6 +34,7 @@ try {
 // Initialize services
 const db = getFirestore(app);
 const storage = getStorage(app);
-const auth = getAuth(app); // 🎯 NEW: Initialize Auth
+const auth = getAuth(app);
+const functions = getFunctions(app, "us-central1");
 
-export { app, db, storage, auth };
+export { app, db, storage, auth, functions };

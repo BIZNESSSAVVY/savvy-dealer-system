@@ -1,0 +1,79 @@
+import React, { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { createUserWithEmailAndPassword, updateProfile } from "firebase/auth";
+import { httpsCallable } from "firebase/functions";
+import { auth, functions } from "@/firebaseConfig";
+import { useAuth } from "@/contexts/AuthContext";
+import { useDealer } from "@/contexts/DealerContext";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { useToast } from "@/hooks/use-toast";
+import { Loader2 } from "lucide-react";
+
+export default function DealerRegister() {
+  const [dealerName, setDealerName] = useState("");
+  const [ownerName, setOwnerName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [managerPhone, setManagerPhone] = useState("");
+  const [websiteUrl, setWebsiteUrl] = useState("");
+  const [googleReviewUrl, setGoogleReviewUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const { refreshDealerships } = useDealer();
+  const { currentUser } = useAuth();
+  const navigate = useNavigate();
+  const { toast } = useToast();
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (dealerName.trim().length < 2 || ownerName.trim().length < 2 || (!currentUser && password.length < 8)) {
+      toast({ title: "Check the registration details", description: "Enter a dealership name, your name, and a password of at least 8 characters.", variant: "destructive" });
+      return;
+    }
+    setBusy(true);
+    try {
+      if (!currentUser) {
+        const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        await updateProfile(credential.user, { displayName: ownerName.trim() });
+      } else {
+        await updateProfile(currentUser, { displayName: ownerName.trim() });
+      }
+      const createDealer = httpsCallable(functions, "createDealer");
+      await createDealer({ name: dealerName.trim(), managerPhone: managerPhone.trim(), websiteUrl: websiteUrl.trim(), googleReviewUrl: googleReviewUrl.trim() });
+      await refreshDealerships();
+      toast({ title: "Dealership registered", description: "Your dealership workspace is ready." });
+      navigate("/admin/inventory", { replace: true });
+    } catch (error: any) {
+      console.error("Dealership registration failed", error);
+      toast({ title: "Registration failed", description: error?.message || "Unable to create your dealership account.", variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-12">
+    <Card className="w-full max-w-lg shadow-xl">
+      <CardHeader>
+        <CardTitle className="text-2xl">Register your dealership</CardTitle>
+        <CardDescription>Create your dealership workspace and owner login.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={submit} className="space-y-4">
+          <div className="space-y-2"><Label htmlFor="dealerName">Dealership name</Label><Input id="dealerName" value={dealerName} onChange={(e) => setDealerName(e.target.value)} required /></div>
+          <div className="space-y-2"><Label htmlFor="ownerName">Your name</Label><Input id="ownerName" value={ownerName} onChange={(e) => setOwnerName(e.target.value)} required /></div>
+          <div className="space-y-2"><Label htmlFor="managerPhone">Dealership contact phone</Label><Input id="managerPhone" type="tel" value={managerPhone} onChange={(e) => setManagerPhone(e.target.value)} placeholder="+1 302 555 0100" required /></div>
+          <div className="space-y-2"><Label htmlFor="websiteUrl">Dealership website</Label><Input id="websiteUrl" type="url" value={websiteUrl} onChange={(e) => setWebsiteUrl(e.target.value)} placeholder="https://yourdealership.com" /></div>
+          <div className="space-y-2"><Label htmlFor="googleReviewUrl">Google review link (optional)</Label><Input id="googleReviewUrl" type="url" value={googleReviewUrl} onChange={(e) => setGoogleReviewUrl(e.target.value)} placeholder="https://g.page/r/your-review-link" /></div>
+          {!currentUser && <>
+            <div className="space-y-2"><Label htmlFor="email">Email</Label><Input id="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required /></div>
+            <div className="space-y-2"><Label htmlFor="password">Password</Label><Input id="password" type="password" autoComplete="new-password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required /></div>
+          </>}
+          <Button className="w-full" type="submit" disabled={busy}>{busy ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Creating workspace…</> : "Create dealership account"}</Button>
+        </form>
+        <p className="mt-5 text-center text-sm text-muted-foreground">Already registered? <Link className="underline" to="/admin/login">Sign in</Link></p>
+      </CardContent>
+    </Card>
+  </div>;
+}

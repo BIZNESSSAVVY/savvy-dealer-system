@@ -1,23 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { db } from '@/firebaseConfig';
-import { doc, getDoc, updateDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { PUBLIC_DEALER_ID } from '@/lib/dealerConfig';
+import { getFeedbackDetails, submitCustomerFeedback } from '@/lib/customerFeedback';
 
 // Your dealership info - CHANGE THESE!
-const DEALERSHIP_NAME = 'Savvy Dealer System';
-const GOOGLE_REVIEW_LINK = 'https://g.page/r/YOUR_GOOGLE_REVIEW_LINK/review';
-const MANAGER_PHONE = '(302) 409-4992';
 
 // Define types
 interface VehicleData {
   id: string;
-  customerName: string;
-  customerPhone: string;
-  year: number;
-  make: string;
-  model: string;
-  feedbackSubmitted?: boolean;
-  feedbackToken?: string;
+  dealerName: string;
+  googleReviewUrl: string;
+  vehicle: string;
 }
 
 const Feedback: React.FC = () => {
@@ -36,133 +29,90 @@ const Feedback: React.FC = () => {
   const [feedbackText, setFeedbackText] = useState<string>('');
   const [error, setError] = useState<string>('');
 
-  // 1. VALIDATE TOKEN AND FETCH VEHICLE DATA
+  const dealerId = new URLSearchParams(window.location.search).get('dealerId') || PUBLIC_DEALER_ID;
+  const dealerDisplayName = vehicleData?.dealerName || "the dealership";
+  const vehicleDisplayName = vehicleData?.vehicle || "your vehicle";
+
+  // Validate the one-time link through the server; never expose raw sale documents to the public.
   useEffect(() => {
+    let active = true;
     async function validateToken() {
-      if (!token) {
-        setError('No feedback token provided');
+      if (!token || !dealerId) {
+        setError(!token ? 'No feedback token provided' : 'This feedback link is missing its dealership reference.');
         setLoading(false);
         return;
       }
-
       try {
         setLoading(true);
-        console.log('🔄 Validating token:', token);
-        
-        // Query sold_vehicles collection for matching feedbackToken
-        const soldVehiclesRef = collection(db, 'sold_vehicles');
-        const q = query(soldVehiclesRef, where('feedbackToken', '==', token));
-        const querySnapshot = await getDocs(q);
-        
-        if (querySnapshot.empty) {
-          // Try direct document ID as fallback
-          try {
-            const vehicleDoc = await getDoc(doc(db, 'sold_vehicles', token));
-            if (vehicleDoc.exists()) {
-              const data = vehicleDoc.data() as VehicleData;
-              if (data.feedbackSubmitted) {
-                setError('Feedback already submitted. Thank you!');
-              } else {
-                setVehicleData(data);
-              }
-            } else {
-              setError('Invalid or expired feedback link');
-            }
-          } catch (fallbackError) {
-            setError('Invalid feedback link. Please check the URL.');
-          }
-        } else {
-          // Found by feedbackToken field
-          const doc = querySnapshot.docs[0];
-          const data = doc.data() as VehicleData;
-          
-          if (data.feedbackSubmitted) {
-            setError('Feedback already submitted. Thank you!');
-          } else {
-            setVehicleData({ id: doc.id, ...data });
-          }
-        }
-
+        const details = await getFeedbackDetails(dealerId, token);
+        if (active) setVehicleData({
+          id: details.saleId,
+          dealerName: details.dealerName,
+          googleReviewUrl: details.googleReviewUrl,
+          vehicle: details.vehicle
+        });
       } catch (error) {
-        console.error('❌ Error validating token:', error);
-        setError('Unable to load feedback form');
+        if (active) setError(error instanceof Error ? error.message : 'Unable to load feedback form');
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
-
     validateToken();
-  }, [token]);
+    return () => { active = false; };
+  }, [token, dealerId]);
 
-  // 2. HANDLE SENTIMENT SELECTION
   const handleSentimentSelect = (selectedSentiment: 'positive' | 'neutral' | 'negative') => {
     setSentiment(selectedSentiment);
-    
-    // Positive → Go directly to Google
     if (selectedSentiment === 'positive') {
       handlePositiveFeedback();
-    } 
-    // Neutral/Negative → Show feedback form
-    else {
+    } else {
       setStep('feedback');
     }
   };
 
-  // 3. POSITIVE FEEDBACK → REDIRECT TO GOOGLE
   const handlePositiveFeedback = async () => {
+    if (!vehicleData || !dealerId || !token) return;
     try {
       setSubmitting(true);
-      
-      // Update Firestore record
-      if (vehicleData && vehicleData.id) {
-        const soldVehiclesRef = doc(db, 'sold_vehicles', vehicleData.id);
-        await updateDoc(soldVehiclesRef, {
-          feedbackSubmitted: true,
-          feedbackSentiment: 'positive',
-          feedbackSubmittedAt: new Date().toISOString(),
-          status: 'google_redirected'
-        });
+      await submitCustomerFeedback({
+        dealerId,
+        saleId: vehicleData.id,
+        token,
+        sentiment: 'positive',
+        feedbackText: ''
+      });
+      if (vehicleData.googleReviewUrl && /^https:\/\//i.test(vehicleData.googleReviewUrl)) {
+        window.location.href = vehicleData.googleReviewUrl;
+      } else {
+        setStep("complete");
+        setSubmitting(false);
       }
-
-      // Redirect to Google Reviews
-      window.location.href = GOOGLE_REVIEW_LINK;
-
     } catch (error) {
-      console.error('❌ Error updating positive feedback:', error);
-      alert('Unable to save feedback. Please try again.');
+      console.error('Positive feedback submission failed:', error);
+      alert(error instanceof Error ? error.message : 'Unable to save feedback. Please try again.');
+      setSubmitting(false);
     }
   };
 
-  // 4. NEUTRAL/NEGATIVE FEEDBACK → SAVE AND SHOW APOLOGY
   const handleSubmitFeedback = async () => {
     if (!feedbackText.trim()) {
       alert('Please share your experience to help us improve');
       return;
     }
-
+    if (!vehicleData || !dealerId || !token || !sentiment) return;
     try {
       setSubmitting(true);
-
-      // Update Firestore record
-      if (vehicleData && vehicleData.id) {
-        const soldVehiclesRef = doc(db, 'sold_vehicles', vehicleData.id);
-        await updateDoc(soldVehiclesRef, {
-          feedbackSubmitted: true,
-          feedbackSentiment: sentiment,
-          feedbackText: feedbackText,
-          feedbackSubmittedAt: new Date().toISOString(),
-          status: 'needs_followup',
-          managerAlert: true,
-          alertTime: new Date().toISOString()
-        });
-      }
-
-      // Move to completion step
+      await submitCustomerFeedback({
+        dealerId,
+        saleId: vehicleData.id,
+        token,
+        sentiment: sentiment as 'neutral' | 'negative',
+        feedbackText
+      });
       setStep('complete');
-
     } catch (error) {
-      console.error('❌ Error submitting feedback:', error);
-      alert('Unable to submit feedback. Please try again.');
+      console.error('Feedback submission failed:', error);
+      alert(error instanceof Error ? error.message : 'Unable to submit feedback. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -220,7 +170,7 @@ const Feedback: React.FC = () => {
           </h2>
           <p className="text-gray-600 mt-2">
             {step === 'sentiment' && vehicleData && 
-              `with your ${vehicleData.year} ${vehicleData.make} ${vehicleData.model} from ${DEALERSHIP_NAME}`}
+              `with your ${vehicleDisplayName} from ${dealerDisplayName}`}
             {step === 'feedback' && 
               'Please share details so we can make it right'}
             {step === 'complete' && 
@@ -344,10 +294,9 @@ const Feedback: React.FC = () => {
                 {sentiment === 'negative' ? (
                   <>
                     <div className="p-4 bg-red-50 rounded border border-red-200 text-left">
-                      <p className="font-medium text-red-800">⚠️ Manager Alert Sent</p>
+                      <p className="font-medium text-red-800">⚠️ Feedback Sent to Management</p>
                       <p className="text-sm text-red-700 mt-1">
-                        Our manager <strong>{DEALERSHIP_NAME}</strong> has been notified and will contact you at{' '}
-                        <strong>{vehicleData?.customerPhone || 'your provided number'}</strong> within 24 hours.
+                        The management team at <strong>{dealerDisplayName}</strong> has received your feedback and will review it.
                       </p>
                     </div>
                     <p className="text-gray-600">
@@ -357,10 +306,9 @@ const Feedback: React.FC = () => {
                 ) : (
                   <>
                     <div className="p-4 bg-green-50 rounded border border-green-200 text-left">
-                      <p className="font-medium text-green-800">📝 Feedback Received</p>
+                      <p className="font-medium text-green-800">{sentiment === "positive" ? "Thank You for Your Positive Feedback" : "📝 Feedback Received"}</p>
                       <p className="text-sm text-green-700 mt-1">
-                        Your suggestions have been forwarded to our management team for review.
-                        We'll use your input to improve our service.
+                        {sentiment === 'positive' ? 'We appreciate your business and are glad you had a positive experience.' : "Your suggestions have been forwarded to our management team for review. We'll use your input to improve our service."}
                       </p>
                     </div>
                     <p className="text-gray-600">
@@ -374,7 +322,7 @@ const Feedback: React.FC = () => {
                     onClick={() => navigate('/')}
                     className="w-full bg-blue-600 text-white px-4 py-2 rounded font-medium hover:bg-blue-700 transition"
                   >
-                    Return to {DEALERSHIP_NAME} Website
+                    Return to {dealerDisplayName} Website
                   </button>
                 </div>
               </div>
@@ -386,7 +334,7 @@ const Feedback: React.FC = () => {
         <div className="px-6 pb-6 pt-4 border-t text-center">
           <p className="text-xs text-gray-500">
             {step !== 'complete' && 'Your feedback is confidential and only shared with our management team.'}
-            {DEALERSHIP_NAME} • {MANAGER_PHONE}
+            {dealerDisplayName} • Thank you for your feedback
           </p>
         </div>
       </div>

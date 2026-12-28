@@ -9,8 +9,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { useToast } from "@/hooks/use-toast";
-import { collection, addDoc, getDocs } from "firebase/firestore";
+import { collection, addDoc } from "firebase/firestore";
 import { db } from "../firebaseConfig";
+import { PUBLIC_DEALER_ID } from "@/lib/dealerConfig";
+import { listPublicVehicles } from "@/lib/publicInventory";
 
 const states = [
   "AB", "AL", "AK", "AZ", "AR", "BC", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY",
@@ -101,43 +103,35 @@ const Financing = () => {
     additionalComments: ""
   });
 
-  // Fetch vehicles from Firebase on component mount
+  // Load public vehicle fields without granting the public website raw inventory access.
   useEffect(() => {
+    let active = true;
     const fetchVehicles = async () => {
       try {
-        const vehiclesCollection = collection(db, "vehicles");
-        const vehiclesSnapshot = await getDocs(vehiclesCollection);
-        const vehiclesList = vehiclesSnapshot.docs.map(doc => {
-          const data = doc.data();
-          return {
-            id: doc.id,
-            year: data.year || 0,
-            make: data.make || "",
-            model: data.model || "",
-            vin: data.vin || ""
-          };
-        });
-        
-        // Sort by year (newest first), then by make
-        vehiclesList.sort((a, b) => {
-          if (b.year !== a.year) return b.year - a.year;
-          return a.make.localeCompare(b.make);
-        });
-        
-        setInventoryVehicles(vehiclesList);
+        if (!PUBLIC_DEALER_ID) throw new Error("This dealership website has not been configured yet.");
+        const records = await listPublicVehicles(PUBLIC_DEALER_ID);
+        const vehiclesList: InventoryVehicle[] = records.map((data) => ({
+          id: data.id,
+          year: data.year || 0,
+          make: data.make || "",
+          model: data.model || "",
+          vin: data.vin || ""
+        }));
+        vehiclesList.sort((a, b) => b.year - a.year || a.make.localeCompare(b.make));
+        if (active) setInventoryVehicles(vehiclesList);
       } catch (error) {
-        console.error("Error fetching vehicles:", error);
+        console.error("Error fetching public vehicles:", error);
         toast({
           title: "Warning",
           description: "Could not load vehicle inventory. You can still fill out the form manually.",
           variant: "destructive"
         });
       } finally {
-        setLoadingVehicles(false);
+        if (active) setLoadingVehicles(false);
       }
     };
-
     fetchVehicles();
+    return () => { active = false; };
   }, [toast]);
 
   const handleInputChange = (field: string, value: string) => {
@@ -175,8 +169,9 @@ const Financing = () => {
     setIsSubmitting(true);
 
     try {
-      // Save to Firestore first
-      const docRef = await addDoc(collection(db, "creditApplications"), {
+      // Save to the active dealership workspace first
+      if (!PUBLIC_DEALER_ID) throw new Error("This dealership website has not been configured yet.");
+      const docRef = await addDoc(collection(db, "dealers", PUBLIC_DEALER_ID, "creditApplications"), {
         ...formData,
         hasCoBuyer,
         consentAcknowledged: consentChecked,
@@ -188,13 +183,14 @@ const Financing = () => {
 
       // Send notifications via API endpoint
       try {
-        const response = await fetch('/api/send-financing', {
+        const response = await fetch('https://us-central1-savvy-ds-49b12.cloudfunctions.net/sendFinancingNotifications', {
           method: 'POST',
           headers: { 
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
             ...formData,
+            dealerId: PUBLIC_DEALER_ID,
             hasCoBuyer,
             consentAcknowledged: consentChecked,
             textConsentAcknowledged: textConsentChecked

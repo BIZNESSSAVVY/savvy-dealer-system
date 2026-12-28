@@ -1,6 +1,8 @@
 // src/components/ProtectedRoute.tsx
 
+import React from 'react';
 import { Navigate } from 'react-router-dom';
+import { useDealer } from '@/contexts/DealerContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { Loader2 } from 'lucide-react';
 
@@ -10,8 +12,9 @@ interface ProtectedRouteProps {
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children }) => {
     const { currentUser, loading } = useAuth();
+    const { currentDealer, loading: dealerLoading } = useDealer();
 
-    if (loading) {
+    if (loading || (currentUser && dealerLoading)) {
         return (
             <div className="min-h-screen flex items-center justify-center">
                 <div className="text-center">
@@ -26,5 +29,6 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children }) => {
         return <Navigate to="/admin/login" replace />;
     }
 
+    if (!currentDealer) return <Navigate to="/admin/register" replace />;
     return <>{children}</>;
 };

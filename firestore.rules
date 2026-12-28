@@ -28,7 +28,7 @@ service cloud.firestore {
       }
       match /sold_vehicles/{saleId} {
         allow read: if member(dealerId);
-        allow create, update, delete: if role(dealerId) in ['owner', 'admin', 'sales'] || (request.resource.data.feedbackToken == resource.data.feedbackToken && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['feedbackToken', 'feedbackSubmitted', 'feedbackSentiment', 'feedbackText', 'feedbackSubmittedAt', 'status', 'managerAlert', 'alertTime']));
+        allow create, update, delete: if role(dealerId) in ['owner', 'admin', 'sales'];
       }
       match /leads/{leadId} {
         allow read, create, update: if role(dealerId) in ['owner', 'admin', 'sales'];

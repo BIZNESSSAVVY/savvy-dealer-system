@@ -23,16 +23,26 @@ service cloud.firestore {
       match /invitations/{inviteId} { allow read, write: if false; }
       match /activity/{activityId} { allow read: if manager(dealerId); allow write: if false; }
       match /inventory/{vehicleId} {
-        allow read: if member(dealerId);
+        allow read: if true;
         allow create, update, delete: if role(dealerId) in ['owner', 'admin', 'inventory'];
       }
       match /sold_vehicles/{saleId} {
         allow read: if member(dealerId);
-        allow create, update, delete: if role(dealerId) in ['owner', 'admin', 'sales'];
+        allow create, update, delete: if role(dealerId) in ['owner', 'admin', 'sales'] || (request.resource.data.feedbackToken == resource.data.feedbackToken && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['feedbackToken', 'feedbackSubmitted', 'feedbackSentiment', 'feedbackText', 'feedbackSubmittedAt', 'status', 'managerAlert', 'alertTime']));
       }
       match /leads/{leadId} {
         allow read, create, update: if role(dealerId) in ['owner', 'admin', 'sales'];
         allow delete: if manager(dealerId);
+      }
+      match /contact_submissions/{submissionId} {
+        allow create: if true;
+        allow read: if member(dealerId);
+        allow update, delete: if manager(dealerId);
+      }
+      match /creditApplications/{applicationId} {
+        allow create: if true;
+        allow read: if manager(dealerId);
+        allow update, delete: if manager(dealerId);
       }
       match /manager_alerts/{alertId} {
         allow read, update: if manager(dealerId);

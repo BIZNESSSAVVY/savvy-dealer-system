@@ -393,6 +393,12 @@ async function enforceNotificationLimit(dealerId: string, request: { ip?: string
     }, { merge: true });
   });
 }
+async function getDealerManagerEmail(dealerId: string, dealer: Record<string, unknown>): Promise<string> {
+  const direct = clean(dealer.managerEmail || dealer.ownerEmail, 254).toLowerCase();
+  if (direct) return direct;
+  const owners = await db.collection(`dealers/${dealerId}/members`).where("role", "==", "owner").limit(1).get();
+  return clean(owners.docs[0]?.data()?.email, 254).toLowerCase();
+}
 async function sendDealerSms(to: string, message: string) {
   const apiKey = process.env.TELNYX_API_KEY || "";
   const from = process.env.TELNYX_FROM_NUMBER || "";
@@ -435,7 +441,7 @@ export const sendContactNotifications = onRequest({ cors: true, maxInstances: 20
     const dealer = dealerSnapshot.data();
     if (!dealerSnapshot.exists || dealer?.status !== "active") { res.status(404).json({ error: "Dealership not found." }); return; }
     const managerPhone = normalizePhone(dealer.managerPhone);
-    const managerEmail = clean(dealer.managerEmail || dealer.ownerEmail, 254).toLowerCase();
+    const managerEmail = await getDealerManagerEmail(dealerId, dealer);
     const dealerName = clean(dealer.name, 100);
     const tasks: Promise<unknown>[] = [];
     if (managerPhone) tasks.push(sendDealerSms(managerPhone,

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import React, { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { createUserWithEmailAndPassword, updateProfile } from "firebase/auth";
 import { httpsCallable } from "firebase/functions";
@@ -17,6 +17,9 @@ export default function DealerRegister() {
   const [ownerName, setOwnerName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [managerPhone, setManagerPhone] = useState("");
+  const [telnyxFromNumber, setTelnyxFromNumber] = useState("");
+  const [websiteUrl, setWebsiteUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const { refreshDealerships } = useDealer();
   const { currentUser } = useAuth();
@@ -25,7 +28,7 @@ export default function DealerRegister() {
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (dealerName.trim().length < 2 || ownerName.trim().length < 2 || password.length < 8) {
+    if (dealerName.trim().length < 2 || ownerName.trim().length < 2 || (!currentUser && password.length < 8)) {
       toast({ title: "Check the registration details", description: "Enter a dealership name, your name, and a password of at least 8 characters.", variant: "destructive" });
       return;
     }
@@ -34,9 +37,11 @@ export default function DealerRegister() {
       if (!currentUser) {
         const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
         await updateProfile(credential.user, { displayName: ownerName.trim() });
+      } else {
+        await updateProfile(currentUser, { displayName: ownerName.trim() });
       }
       const createDealer = httpsCallable(functions, "createDealer");
-      await createDealer({ name: dealerName.trim() });
+      await createDealer({ name: dealerName.trim(), managerPhone: managerPhone.trim(), telnyxFromNumber: telnyxFromNumber.trim(), websiteUrl: websiteUrl.trim() });
       await refreshDealerships();
       toast({ title: "Dealership registered", description: "Your dealership workspace is ready." });
       navigate("/admin/inventory", { replace: true });
@@ -58,8 +63,13 @@ export default function DealerRegister() {
         <form onSubmit={submit} className="space-y-4">
           <div className="space-y-2"><Label htmlFor="dealerName">Dealership name</Label><Input id="dealerName" value={dealerName} onChange={(e) => setDealerName(e.target.value)} required /></div>
           <div className="space-y-2"><Label htmlFor="ownerName">Your name</Label><Input id="ownerName" value={ownerName} onChange={(e) => setOwnerName(e.target.value)} required /></div>
-          <div className="space-y-2"><Label htmlFor="email">Email</Label><Input id="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required /></div>
-          <div className="space-y-2"><Label htmlFor="password">Password</Label><Input id="password" type="password" autoComplete="new-password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required /></div>
+          <div className="space-y-2"><Label htmlFor="managerPhone">Dealership contact phone</Label><Input id="managerPhone" type="tel" value={managerPhone} onChange={(e) => setManagerPhone(e.target.value)} placeholder="+1 302 555 0100" required /></div>
+          <div className="space-y-2"><Label htmlFor="telnyxFromNumber">Telnyx sending number (E.164)</Label><Input id="telnyxFromNumber" type="tel" value={telnyxFromNumber} onChange={(e) => setTelnyxFromNumber(e.target.value)} placeholder="+13025550100" /></div>
+          <div className="space-y-2"><Label htmlFor="websiteUrl">Dealership website</Label><Input id="websiteUrl" type="url" value={websiteUrl} onChange={(e) => setWebsiteUrl(e.target.value)} placeholder="https://yourdealership.com" /></div>
+          {!currentUser && <>
+            <div className="space-y-2"><Label htmlFor="email">Email</Label><Input id="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required /></div>
+            <div className="space-y-2"><Label htmlFor="password">Password</Label><Input id="password" type="password" autoComplete="new-password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required /></div>
+          </>}
           <Button className="w-full" type="submit" disabled={busy}>{busy ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Creating workspace…</> : "Create dealership account"}</Button>
         </form>
         <p className="mt-5 text-center text-sm text-muted-foreground">Already registered? <Link className="underline" to="/admin/login">Sign in</Link></p>

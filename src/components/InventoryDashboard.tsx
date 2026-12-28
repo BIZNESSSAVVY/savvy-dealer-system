@@ -38,6 +38,7 @@ import { CustomerInteractionDashboard } from '@/pages/admin/CustomerInteractionD
 
 // ADD THIS NEW FUNCTION - Place it right before the InventoryDashboard component
 const sendReviewLinkToCustomer = async (soldVehicleData: {
+    dealerId: string;
     soldVehicleId: string;
     customerName: string;
     customerPhone: string;
@@ -76,8 +77,6 @@ const sendReviewLinkToCustomer = async (soldVehicleData: {
 // CONSTANTS & CONFIGURATION
 // ====================================================================
 
-const VEHICLES_COLLECTION = 'vehicles';
-const SOLD_VEHICLES_COLLECTION = 'sold_vehicles';
 const MAX_IMAGES = 10;
 const NHTSA_API_BASE = 'https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues';
 

@@ -1099,6 +1099,13 @@ export const InventoryDashboard: React.FC = () => {
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const files = Array.from(e.target.files || []);
         const totalImages = (currentEditingVehicle ? existingImageUrls.length : 0) + files.length;
+        const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
+        const invalidFile = files.find(file => !allowedTypes.has(file.type.toLowerCase()) || file.size <= 0 || file.size > 10 * 1024 * 1024);
+        if (invalidFile) {
+            toast({ title: "Unsupported image", description: "Use JPG, PNG, WebP, or AVIF images up to 10 MB each.", variant: "destructive" });
+            e.target.value = '';
+            return;
+        }
         
         if (totalImages > MAX_IMAGES) {
             toast({ title: "Limit Reached", description: `Maximum ${MAX_IMAGES} images per vehicle.`, variant: "destructive" });

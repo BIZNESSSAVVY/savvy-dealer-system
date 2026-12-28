@@ -99,12 +99,6 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
         // Generate unique feedback token
         const feedbackToken = `${soldVehicleId}_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 
-        const saleSnapshot = await admin.firestore().doc(`dealers/${dealerId}/sold_vehicles/${soldVehicleId}`).get();
-        const saleData = saleSnapshot.data();
-        if (!saleSnapshot.exists || saleData?.feedbackToken !== feedbackToken || saleData?.feedbackSubmitted !== true) {
-            res.status(403).json({ success: false, message: 'Feedback token is invalid or has not been submitted' });
-            return;
-        }
         const dealerSnapshot = await admin.firestore().doc(`dealers/${dealerId}`).get();
         if (!dealerSnapshot.exists || dealerSnapshot.data()?.status !== 'active') {
             res.status(404).json({ success: false, message: 'Dealership not found or inactive' });
@@ -240,6 +234,12 @@ export const sendManagerAlert = onRequest({ cors: true }, async (req, res) => {
             return;
         }
 
+        const saleSnapshot = await admin.firestore().doc(`dealers/${dealerId}/sold_vehicles/${soldVehicleId}`).get();
+        const saleData = saleSnapshot.data();
+        if (!saleSnapshot.exists || saleData?.feedbackToken !== feedbackToken || saleData?.feedbackSubmitted !== true) {
+            res.status(403).json({ success: false, message: 'Feedback token is invalid or has not been submitted' });
+            return;
+        }
         const dealerSnapshot = await admin.firestore().doc(`dealers/${dealerId}`).get();
         if (!dealerSnapshot.exists || dealerSnapshot.data()?.status !== 'active') {
             res.status(404).json({ success: false, message: 'Dealership not found or inactive' });

@@ -94,7 +94,7 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
         }
         const dealerData = dealerSnapshot.data() || {};
         const dealerName = String(dealerData.name || DEALERSHIP_NAME);
-        const feedbackPageUrl = dealerData.websiteUrl ? `${String(dealerData.websiteUrl).replace(/\\/+$/, '')}/feedback` : FEEDBACK_BASE_URL;
+        const feedbackPageUrl = dealerData.websiteUrl ? `${String(dealerData.websiteUrl).replace(/\/$/, '')}/feedback` : FEEDBACK_BASE_URL;
         const feedbackLink = `${feedbackPageUrl}?dealerId=${encodeURIComponent(dealerId)}&token=${feedbackToken}`;
         const senderNumber = String(dealerData.telnyxFromNumber || TELNYX_FROM_NUMBER);
         if (!senderNumber) {

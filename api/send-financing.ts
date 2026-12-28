@@ -6,12 +6,14 @@ export default async function handler(req, res) {
 
   const formData = req.body;
 
+  const telnyxApiKey = process.env.TELNYX_API_KEY;
+  const telnyxFromNumber = process.env.TELNYX_FROM_NUMBER;
   const clicksUsername = process.env.CLICKSEND_USERNAME;
   const clicksApiKey = process.env.CLICKSEND_API_KEY;
   const notificationPhone = process.env.NOTIFICATION_PHONE;
   const notificationEmail = process.env.NOTIFICATION_EMAIL;
 
-  if (!clicksUsername || !clicksApiKey || !notificationPhone) {
+  if (!formData.dealerId || !telnyxApiKey || !telnyxFromNumber || !notificationPhone || !clicksUsername || !clicksApiKey) {
     return res.status(500).json({ error: "Missing environment variables" });
   }
 
@@ -19,22 +21,19 @@ export default async function handler(req, res) {
     const authString = Buffer.from(`${clicksUsername}:${clicksApiKey}`).toString('base64');
     const fullName = `${formData.firstName || ''}${formData.middleName ? ' ' + formData.middleName : ''} ${formData.lastName || ''}`.trim();
 
-    // SMS Payload (keeping it short for SMS)
+    // Telnyx SMS to the dealership, plus an acknowledgement to the applicant.
+    const applicantPhone = String(formData.mobilePhone || "");
+    const normalizedApplicantPhone = applicantPhone.startsWith("+") ? applicantPhone :
+      (applicantPhone.replace(/\\D/g, "").startsWith("1") ? `+${applicantPhone.replace(/\\D/g, "")}` : `+1${applicantPhone.replace(/\\D/g, "")}`);
     const smsPayload = {
-      messages: [
-        {
-          from: "+18448815243",
-          to: notificationPhone,
-          body: `New Financing Application\n\n` +
-                `Name: ${fullName || 'N/A'}\n` +
-                `Email: ${formData.email || 'N/A'}\n` +
-                `Phone: ${formData.mobilePhone || 'N/A'}\n` +
-                `Vehicle: ${formData.vehicleToFinance || 'N/A'}\n` +
-                `Amount Required: ${formData.amountRequired || 'N/A'}\n` +
-                `Downpayment: ${formData.downpayment || 'N/A'}\n\n` +
-                `Additional Comments: ${formData.additionalComments || 'None'}`
-        }
-      ]
+      from: telnyxFromNumber,
+      to: notificationPhone,
+      text: `New Financing Application for dealer ${formData.dealerId}\nName: ${fullName || 'N/A'}\nEmail: ${formData.email || 'N/A'}\nPhone: ${formData.mobilePhone || 'N/A'}\nVehicle: ${formData.vehicleToFinance || 'N/A'}\nAmount Required: ${formData.amountRequired || 'N/A'}\nDownpayment: ${formData.downpayment || 'N/A'}\nAdditional Comments: ${formData.additionalComments || 'None'}`
+    };
+    const applicantSmsPayload = {
+      from: telnyxFromNumber,
+      to: normalizedApplicantPhone,
+      text: `Thanks ${fullName || 'for applying'} — we received your financing application. The dealership team will contact you about next steps.`
     };
 
     // Email Payload with HTML formatting
@@ -183,20 +182,30 @@ export default async function handler(req, res) {
       body: emailHtml
     };
 
-    console.log("ClickSend SMS Payload:", JSON.stringify(smsPayload, null, 2));
+    console.log("Telnyx financing SMS payload prepared.");
     console.log("ClickSend Email Payload:", JSON.stringify(emailPayload, null, 2));
 
-    // Send SMS
-    const smsResponse = await fetch("https://rest.clicksend.com/v3/sms/send", {
+    // Send the dealership notification through Telnyx.
+    const smsResponse = await fetch("https://api.telnyx.com/v2/messages", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Authorization": `Basic ${authString}`
+        "Authorization": `Bearer ${telnyxApiKey}`
       },
       body: JSON.stringify(smsPayload)
     });
-
     const smsData = await smsResponse.json();
+
+    // Send an acknowledgement to the applicant.
+    const applicantSmsResponse = normalizedApplicantPhone.length >= 11 ? await fetch("https://api.telnyx.com/v2/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${telnyxApiKey}`
+      },
+      body: JSON.stringify(applicantSmsPayload)
+    }) : null;
+    const applicantSmsData = applicantSmsResponse ? await applicantSmsResponse.json() : null;
 
     // Send Email
     const emailResponse = await fetch("https://rest.clicksend.com/v3/email/send", {
@@ -211,19 +220,17 @@ export default async function handler(req, res) {
     const emailData = await emailResponse.json();
 
     const responseDetails = {
-      sms: {
-        status: smsResponse.status,
-        body: smsData
-      },
+      sms: { status: smsResponse.status, body: smsData },
+      applicantSms: applicantSmsResponse ? { status: applicantSmsResponse.status, body: applicantSmsData } : { status: "not-sent" },
       email: {
         status: emailResponse.status,
         body: emailData
       }
     };
 
-    console.log("ClickSend Response:", JSON.stringify(responseDetails, null, 2));
+    console.log("Notification response:", JSON.stringify(responseDetails, null, 2));
 
-    const smsSuccess = smsResponse.ok;
+    const smsSuccess = smsResponse.ok && (!applicantSmsResponse || applicantSmsResponse.ok);
     const emailSuccess = emailResponse.ok;
 
     if (!smsSuccess || !emailSuccess) {
@@ -237,7 +244,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
-      message: "SMS and Email sent successfully",
+      message: "Telnyx SMS notifications and email sent successfully",
       smsSuccess,
       emailSuccess,
       responseDetails

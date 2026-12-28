@@ -10,7 +10,7 @@ import * as z from 'zod';
 // FIREBASE IMPORTS
 import { auth, db, functions } from '@/firebaseConfig';
 import { useDealer } from '@/contexts/DealerContext';
-import { collection, doc, getDocs, deleteDoc, updateDoc, setDoc, query, where, orderBy, limit, addDoc } from 'firebase/firestore';
+import { collection, doc, getDocs, query, where, orderBy, limit } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 
 // Shadcn/UI Imports
@@ -34,16 +34,12 @@ import { Trash2, Car, PlusCircle, Pencil, Upload, Loader2, X, Scan, AlertCircle,
 // Import Vehicle type
 import { Vehicle } from '@/types/vehicle';
 import { CustomerInteractionDashboard } from '@/pages/admin/CustomerInteractionDashboard';
+import { DealerTools } from '@/components/DealerTools';
 
 // ADD THIS NEW FUNCTION - Place it right before the InventoryDashboard component
 const sendReviewLinkToCustomer = async (soldVehicleData: {
     dealerId: string;
     soldVehicleId: string;
-    customerName: string;
-    customerPhone: string;
-    vehicleYear: number;
-    vehicleMake: string;
-    vehicleModel: string;
 }) => {
     try {
         // REPLACE THIS URL WITH YOUR ACTUAL CLOUD FUNCTION URL AFTER DEPLOYMENT
@@ -354,63 +350,32 @@ export const InventoryDashboard: React.FC = () => {
         try {
             setIsSubmitting(true);
             
-            console.log('🟢 Marking vehicle as sold:', {
-                vehicleId: selectedVehicle.id,
-                vehicle: `${selectedVehicle.year} ${selectedVehicle.make} ${selectedVehicle.model}`,
-                customerName,
-                customerPhone,
-                requestFeedback,
-            });
-
-            // 1. ADD TO sold_vehicles COLLECTION
             if (!currentDealer) return;
-            const soldVehiclesRef = collection(db, 'dealers', currentDealer.dealerId, 'sold_vehicles');
-            const soldVehicleData = {
+            const completeSale = httpsCallable<
+                { dealerId: string; vehicleId: string; customerName: string; customerPhone: string; requestFeedback: boolean },
+                { saleId: string }
+            >(functions, 'completeVehicleSale');
+            const saleResult = await completeSale({
+                dealerId: currentDealer.dealerId,
                 vehicleId: selectedVehicle.id,
                 customerName: customerName,
                 customerPhone: customerPhone,
-                requestFeedback: requestFeedback,
-                feedbackSent: false,
-                vin: selectedVehicle.vin,
-                year: selectedVehicle.year,
-                make: selectedVehicle.make,
-                model: selectedVehicle.model,
-                price: selectedVehicle.price,
-                mileage: selectedVehicle.mileage,
-                stockNumber: selectedVehicle.stockNumber || '',
-                dateSold: new Date().toISOString(),
-                createdAt: new Date().toISOString(),
-                images: selectedVehicle.images || [],
-                isNew: selectedVehicle.isNew || false,
-                isFeatured: selectedVehicle.isFeatured || false
-            };
-            
-            console.log('📝 Saving to sold_vehicles');
-            const soldDocRef = await addDoc(soldVehiclesRef, soldVehicleData);
-            console.log('✅ Added to sold_vehicles with ID:', soldDocRef.id);
+                requestFeedback
+            });
+            const saleId = saleResult.data.saleId;
 
-            // 2. SEND REVIEW LINK IMMEDIATELY
             if (requestFeedback) {
-                console.log('📱 Sending review link...');
-                
                 const reviewSent = await sendReviewLinkToCustomer({
                     dealerId: currentDealer.dealerId,
-                    soldVehicleId: soldDocRef.id,
-                    customerName: customerName,
-                    customerPhone: customerPhone,
-                    vehicleYear: selectedVehicle.year,
-                    vehicleMake: selectedVehicle.make,
-                    vehicleModel: selectedVehicle.model
+                    soldVehicleId: saleId
                 });
                 
                 if (reviewSent) {
-                    console.log('✅ Review link sent');
                     toast({
                         title: "Success! 🎉",
                         description: `Vehicle sold & review link sent to ${customerName}`,
                     });
                 } else {
-                    console.warn('⚠️ Review link failed');
                     toast({
                         title: "Partial Success",
                         description: "Vehicle sold but review link failed. Check logs.",
@@ -424,14 +389,8 @@ export const InventoryDashboard: React.FC = () => {
                 });
             }
 
-            // 3. REMOVE FROM INVENTORY
-            const vehicleRef = doc(db, 'dealers', currentDealer.dealerId, 'inventory', selectedVehicle.id);
-            await deleteDoc(vehicleRef);
-            
-            // 4. UPDATE STATE
             setInventory(prev => prev.filter(v => v.id !== selectedVehicle.id));
             
-            // 5. RESET
             setCustomerName('');
             setCustomerPhone('');
             setRequestFeedback(true);
@@ -1003,7 +962,13 @@ export const InventoryDashboard: React.FC = () => {
                 updatedAt: new Date(),
             };
 
-            await setDoc(newDocRef, vehicleData);
+            const saveVehicle = httpsCallable(functions, 'saveInventoryVehicle');
+            await saveVehicle({
+                dealerId: currentDealer.dealerId,
+                vehicleId: docId,
+                create: true,
+                vehicle: vehicleData
+            });
 
             addForm.reset();
             setFilesToUpload([]);
@@ -1026,7 +991,6 @@ export const InventoryDashboard: React.FC = () => {
         
         try {
             if (!currentDealer) throw new Error('No dealership selected');
-            const docRef = doc(db, 'dealers', currentDealer.dealerId, 'inventory', currentEditingVehicle.id);
             let finalImageUrls = existingImageUrls;
 
             if (filesToUpload.length > 0) {
@@ -1051,7 +1015,13 @@ export const InventoryDashboard: React.FC = () => {
                 updatedAt: new Date(),
             };
 
-            await updateDoc(docRef, vehicleData);
+            const saveVehicle = httpsCallable(functions, 'saveInventoryVehicle');
+            await saveVehicle({
+                dealerId: currentDealer.dealerId,
+                vehicleId: currentEditingVehicle.id,
+                create: false,
+                vehicle: vehicleData
+            });
             
             fetchInventory();
             setIsEditDialogOpen(false);
@@ -1070,7 +1040,8 @@ export const InventoryDashboard: React.FC = () => {
         
         try {
             if (!currentDealer) throw new Error('No dealership selected');
-            await deleteDoc(doc(db, 'dealers', currentDealer.dealerId, 'inventory', vehicle.id));
+            const deleteVehicle = httpsCallable(functions, 'deleteInventoryVehicle');
+            await deleteVehicle({ dealerId: currentDealer.dealerId, vehicleId: vehicle.id });
             fetchInventory();
             toast({ title: "Deleted", description: `${vehicle.make} ${vehicle.model} removed.` });
         } catch (error) {
@@ -1746,6 +1717,7 @@ export const InventoryDashboard: React.FC = () => {
 
     return (
         <div className="container mx-auto p-4 md:p-8 space-y-8">
+            <DealerTools />
             <Tabs defaultValue="inventory" className="w-full">
                 <TabsList className="grid w-full max-w-md grid-cols-2 mb-8">
                     <TabsTrigger value="inventory" className="flex items-center gap-2">

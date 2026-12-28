@@ -2,7 +2,9 @@
 
 ## Netlify
 
-The site builds with `npm run build` and publishes `dist/`. `netlify.toml` configures the SPA fallback for browser routes. No provider secrets are required by the static Netlify build.
+The site builds with `npm run build` and publishes `dist/`. `netlify.toml` configures the SPA fallback for browser routes. One shared site build can serve multiple dealerships: public pages resolve the requesting custom domain to a dealership. Do not create a separate site build for every dealer.
+
+Configure each dealership's HTTPS domain in the dealership dashboard and point its DNS to the shared Netlify site. `VITE_DEFAULT_DEALER_ID` is only an optional local-development/Netlify-preview fallback. Set `VITE_FIREBASE_APPCHECK_SITE_KEY` as the public reCAPTCHA v3 site key. Do not put server secrets in `VITE_` variables.
 
 ## Firebase Functions configuration
 
@@ -18,6 +20,23 @@ Set these server-side Firebase Functions environment variables:
 - R2 variables listed below
 
 Contact notifications go to the dealership manager. Customer SMS is sent only when the customer explicitly selects text as the preferred contact method. Financing SMS is sent only when the applicant checks the text-consent box. Financing email/SMS alerts intentionally contain no sensitive applicant identity or financial details.
+
+### Public financing submissions
+
+Financing applications are submitted through the `submitCreditApplication` callable function. It requires Firebase App Check, applies a per-dealership/IP rate limit, validates the submitted fields, and saves through the Admin SDK. Direct client writes to `creditApplications` are denied. Register each public site with Firebase App Check using reCAPTCHA v3, then set the resulting public site key as `VITE_FIREBASE_APPCHECK_SITE_KEY` in the site build environment. Do not enable production financing submissions until this key and the App Check enforcement are verified together.
+
+Contact submissions also use an App Check-protected server callable with per-dealership rate limits. Customer SMS is only sent when the customer selects text and checks the explicit consent box.
+
+Only dealership owners and admins can read financing applications. The form still handles sensitive identity and banking data, so before onboarding real applicants, choose a lender-hosted intake or complete a privacy/security review covering access, retention, incident response, and applicable legal obligations.
+
+### Existing CeCe data migration
+
+The app now stores inventory and sales under `dealers/{dealerId}`. The one-time migration script copies legacy top-level `vehicles` and `sold_vehicles` records to the selected dealership while preserving document IDs and source data. It is dry-run by default and never deletes the legacy source.
+
+1. Back up Firestore and identify the correct target dealership ID.
+2. From `functions`, run `npm run migrate:legacy-data -- --project <firebase-project-id> --dealer-id <dealer-id>` and review the counts.
+3. Apply only after verifying the project and target: `npm run migrate:legacy-data -- --project <firebase-project-id> --dealer-id <dealer-id> --apply`.
+4. Verify inventory, sales, images, and feedback records in the dashboard before considering any cleanup of legacy data.
 
 ## Cloudflare R2
 

@@ -5,7 +5,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { ChevronLeft, Calendar, Gauge, Fuel, Phone, MessageCircle, Calculator, Car, Palette, Ruler, Check, ChevronRight, Hash } from "lucide-react";
 
 // FIREBASE IMPORTS
-import { PUBLIC_DEALER_ID } from '@/lib/dealerConfig';
+import { usePublicDealer } from '@/contexts/PublicDealerContext';
 import { getPublicVehicle } from '@/lib/publicInventory';
 
 // UI COMPONENT IMPORTS
@@ -44,6 +44,7 @@ interface Vehicle {
 }
 
 const VehicleDetails = () => {
+    const { dealerId: publicDealerId, loading: dealerLoading } = usePublicDealer();
     const [vehicle, setVehicle] = useState<Vehicle | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -60,6 +61,7 @@ const VehicleDetails = () => {
     const phoneNumber = "tel:+13024094992";
 
     useEffect(() => {
+        if (dealerLoading) return;
         if (!id) {
             setError("No vehicle ID provided in the URL.");
             setLoading(false);
@@ -69,10 +71,10 @@ const VehicleDetails = () => {
         const fetchVehicle = async () => {
             setLoading(true);
             setError(null);
-            if (!PUBLIC_DEALER_ID) { setError("This dealership website has not been configured yet."); setLoading(false); return; }
+            if (!publicDealerId) { setError("This dealership website has not been configured yet."); setLoading(false); return; }
 
             try {
-                const data = await getPublicVehicle(PUBLIC_DEALER_ID, id);
+                const data = await getPublicVehicle(publicDealerId, id);
                 if (data) {
                     const fetchedVehicle: Vehicle = {
                         id: data.id,
@@ -113,7 +115,7 @@ const VehicleDetails = () => {
         };
 
         fetchVehicle();
-    }, [id]);
+    }, [id, publicDealerId, dealerLoading]);
 
     if (loading) {
         return (

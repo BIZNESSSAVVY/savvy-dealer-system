@@ -1,6 +1,8 @@
 import { onRequest } from 'firebase-functions/v2/https';
 import * as admin from 'firebase-admin';
 import axios from 'axios';
+import { randomBytes } from 'node:crypto';
+import { enforceRateLimit } from './dealers';
 
 if (admin.apps.length === 0) admin.initializeApp();
 
@@ -12,11 +14,6 @@ interface TelnyxResponse {
 
 interface SendReviewRequest {
     dealerId: string;
-    customerName: string;
-    customerPhone: string;
-    vehicleYear: number;
-    vehicleMake: string;
-    vehicleModel: string;
     soldVehicleId: string;
 }
 
@@ -37,9 +34,10 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
         }
 
         const body = req.body as SendReviewRequest;
-        const { dealerId, customerName, customerPhone, vehicleYear, vehicleMake, vehicleModel, soldVehicleId } = body;
+        const dealerId = String(body?.dealerId || '').trim();
+        const soldVehicleId = String(body?.soldVehicleId || '').trim();
 
-        if (!dealerId || !customerName || !customerPhone || !vehicleYear || !vehicleMake || !vehicleModel || !soldVehicleId) {
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) || !/^[A-Za-z0-9_-]{1,128}$/.test(soldVehicleId)) {
             res.status(400).json({ success: false, message: 'Missing required fields' });
             return;
         }
@@ -53,6 +51,7 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
             res.status(403).json({ success: false, message: 'No permission to send dealership review messages' });
             return;
         }
+        await enforceRateLimit(dealerId, { ip: req.ip }, 'review-sms', 8);
 
         if (!TELNYX_API_KEY) {
             console.error('Missing Telnyx API key');
@@ -60,15 +59,26 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
             return;
         }
 
-        // Validate phone number
+        const saleRef = admin.firestore().doc(`dealers/${dealerId}/sold_vehicles/${soldVehicleId}`);
+        const saleSnapshot = await saleRef.get();
+        const sale = saleSnapshot.data();
+        if (!saleSnapshot.exists || sale?.requestFeedback !== true) {
+            res.status(404).json({ success: false, message: 'Feedback was not requested for this sale.' });
+            return;
+        }
+        const customerName = String(sale.customerName || '').trim().slice(0, 120);
+        const customerPhone = String(sale.customerPhone || '').trim().slice(0, 40);
+        const vehicleYear = Number(sale.year);
+        const vehicleMake = String(sale.make || '').trim().slice(0, 40);
+        const vehicleModel = String(sale.model || '').trim().slice(0, 60);
         const cleanNumber = customerPhone.replace(/\D/g, '');
-        if (cleanNumber.length < 10) {
-            res.status(400).json({ success: false, message: 'Invalid phone number' });
+        if (!customerName || !customerPhone || cleanNumber.length < 10 || cleanNumber.length > 15 ||
+            !Number.isInteger(vehicleYear) || !vehicleMake || !vehicleModel) {
+            res.status(400).json({ success: false, message: 'The sale record is missing valid customer or vehicle details.' });
             return;
         }
 
-        // Generate unique feedback token
-        const feedbackToken = `${soldVehicleId}_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+        const feedbackToken = randomBytes(32).toString('base64url');
 
         const dealerSnapshot = await admin.firestore().doc(`dealers/${dealerId}`).get();
         if (!dealerSnapshot.exists || dealerSnapshot.data()?.status !== 'active') {
@@ -84,22 +94,38 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
             res.status(500).json({ success: false, message: 'Telnyx sending number is not configured for this dealership' });
             return;
         }
+        await admin.firestore().runTransaction(async (transaction) => {
+            const currentSale = await transaction.get(saleRef);
+            if (!currentSale.exists || currentSale.data()?.requestFeedback !== true ||
+                currentSale.data()?.feedbackSubmitted === true) {
+                throw new Error('FEEDBACK_NOT_REQUESTED');
+            }
+            transaction.update(saleRef, {
+                feedbackToken,
+                feedbackTokenVersion: 2,
+                feedbackExpiresAt: admin.firestore.Timestamp.fromDate(new Date(Date.now() + 90 * 24 * 60 * 60 * 1000)),
+                feedbackSent: false,
+                smsStatus: 'pending'
+            });
+        });
         const message = `Hi ${customerName}, thank you for your recent purchase of the ${vehicleYear} ${vehicleMake} ${vehicleModel} from ${dealerName}. We value your feedback: ${feedbackLink}`;
 
-        console.log(`Sending review link to ${customerPhone}`);
+        console.log(`Sending review link for sale ${soldVehicleId}`);
         const smsSent = await sendTelnyxSMS(customerPhone, message, senderNumber);
 
         if (smsSent) {
             // Update sold vehicle record
-            await admin.firestore().doc(`dealers/${dealerId}/sold_vehicles/${soldVehicleId}`).update({
+            await saleRef.update({
                 feedbackToken: feedbackToken,
+                feedbackTokenVersion: 2,
                 feedbackLink: feedbackLink,
                 feedbackSent: true,
+                feedbackExpiresAt: admin.firestore.Timestamp.fromDate(new Date(Date.now() + 90 * 24 * 60 * 60 * 1000)),
                 feedbackSentAt: admin.firestore.FieldValue.serverTimestamp(),
                 smsStatus: 'sent'
             });
 
-            console.log(`✓ Review link sent successfully to ${customerPhone}`);
+            console.log(`Review link sent for sale ${soldVehicleId}`);
             res.status(200).json({ 
                 success: true, 
                 message: 'Review link sent successfully',
@@ -107,19 +133,29 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
             });
         } else {
             // Update with failure status
-            await admin.firestore().doc(`dealers/${dealerId}/sold_vehicles/${soldVehicleId}`).update({
+            await saleRef.update({
                 smsStatus: 'failed',
                 lastAttempt: admin.firestore.FieldValue.serverTimestamp()
             });
 
-            console.error(`✗ Failed to send review link to ${customerPhone}`);
+            console.error(`Failed to send review link for sale ${soldVehicleId}`);
             res.status(500).json({ success: false, message: 'Failed to send SMS' });
         }
 
     } catch (error: unknown) {
-        const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-        console.error('Error sending review link:', errorMessage);
-        res.status(500).json({ success: false, message: 'Error sending review link', error: errorMessage });
+        const errorCode = typeof error === 'object' && error !== null && 'code' in error
+            ? String((error as { code: unknown }).code)
+            : '';
+        if (errorCode === 'resource-exhausted') {
+            res.status(429).json({ success: false, message: 'Too many review messages. Please try again later.' });
+            return;
+        }
+        console.error('Error sending review link:', error instanceof Error ? error.message : 'Unknown error');
+        if (error instanceof Error && error.message === 'FEEDBACK_NOT_REQUESTED') {
+            res.status(400).json({ success: false, message: 'Feedback was not requested for this sale.' });
+            return;
+        }
+        res.status(500).json({ success: false, message: 'Unable to send the review link.' });
     }
 });
 
@@ -197,7 +233,7 @@ async function sendTelnyxSMS(toNumber: string, message: string, fromNumber = TEL
 
         const digits = toNumber.replace(/\D/g, '');
         if (digits.length < 10 || digits.length > 15) {
-            console.error(`Invalid phone number: ${toNumber}`);
+            console.error('Invalid Telnyx destination number.');
             return false;
         }
         const formattedTo = toNumber.startsWith('+') ? toNumber : (digits.startsWith('1') ? `+${digits}` : `+1${digits}`);
@@ -220,13 +256,12 @@ async function sendTelnyxSMS(toNumber: string, message: string, fromNumber = TEL
             console.error('Telnyx response did not include a message ID', response.data?.errors);
             return false;
         }
-        console.log(`Telnyx accepted message ${messageId} for ${formattedTo}`);
+        console.log(`Telnyx accepted message ${messageId}`);
         return true;
     } catch (error: unknown) {
         if (axios.isAxiosError(error)) {
             console.error('Telnyx API Error:', {
                 status: error.response?.status,
-                data: JSON.stringify(error.response?.data),
                 message: error.message
             });
         } else {
@@ -236,4 +271,10 @@ async function sendTelnyxSMS(toNumber: string, message: string, fromNumber = TEL
     }
 }
 
-export { createDealer, registerDealership, inviteDealerMember, acceptDealerInvite, listMyDealers, decodeVehicleVin, saveInventoryVehicle, createMetaInventoryFeed, metaInventoryFeed, createR2VehicleUpload, getPublicInventory, getPublicVehicle, getFeedbackDetails, submitCustomerFeedback, sendContactNotifications, sendFinancingNotifications } from "./dealers";
+export {
+    createDealer, registerDealership, connectDealerWebsite, inviteDealerMember, acceptDealerInvite, listMyDealers, decodeVehicleVin,
+    saveInventoryVehicle, deleteInventoryVehicle, completeVehicleSale, submitCreditApplication,
+    createMetaInventoryFeed, metaInventoryFeed, createR2VehicleUpload, getPublicInventory,
+    getPublicVehicle, resolvePublicDealer, getFeedbackDetails, submitCustomerFeedback,
+    submitContactRequest, sendContactNotifications, sendFinancingNotifications
+} from "./dealers";

@@ -21,7 +21,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 
 // FIREBASE IMPORTS
-import { db } from '@/firebaseConfig';
+import { auth, db } from '@/firebaseConfig';
 import { useDealer } from '@/contexts/DealerContext';
 import { collection, getDocs, query, orderBy } from 'firebase/firestore';
 
@@ -106,14 +106,19 @@ const isCreditApplication = (interaction: Interaction): interaction is CreditApp
 // UTILITIES
 // ====================================================================
 
-const safeDateParse = (dateValue: any): Date | null => {
+const isTimestampLike = (value: unknown): value is { toDate: () => Date } =>
+    typeof value === 'object' && value !== null &&
+    'toDate' in value && typeof value.toDate === 'function';
+
+const safeDateParse = (dateValue: unknown): Date | null => {
     if (!dateValue) return null;
     try {
         if (dateValue instanceof Date) return isNaN(dateValue.getTime()) ? null : dateValue;
-        if (dateValue && typeof dateValue.toDate === 'function') {
+        if (isTimestampLike(dateValue)) {
             const date = dateValue.toDate();
             return isNaN(date.getTime()) ? null : date;
         }
+        if (typeof dateValue !== 'string' && typeof dateValue !== 'number') return null;
         const date = new Date(dateValue);
         return isNaN(date.getTime()) ? null : date;
     } catch { return null; }
@@ -189,9 +194,23 @@ export const CustomerInteractionDashboard: React.FC = () => {
     const [selectedInteraction, setSelectedInteraction] = useState<Interaction | null>(null);
     const [expandedCustomers, setExpandedCustomers] = useState<Set<string>>(new Set());
     const [isDetailDialogOpen, setIsDetailDialogOpen] = useState(false);
+    const [sendingReviewFor, setSendingReviewFor] = useState<string | null>(null);
     
     const { toast } = useToast();
     const { currentDealer } = useDealer();
+
+    const sendReviewLink = async (sale: SoldVehicle) => {
+        if (!currentDealer) return;
+        const idToken = await auth.currentUser?.getIdToken();
+        if (!idToken) throw new Error("Your session has expired. Please sign in again.");
+        const response = await fetch("https://us-central1-savvy-ds-49b12.cloudfunctions.net/sendReviewLink", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
+            body: JSON.stringify({ dealerId: currentDealer.dealerId, soldVehicleId: sale.id })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message || "The review link could not be sent.");
+    };
 
     const fetchInteractions = async () => {
         setIsLoading(true);
@@ -199,11 +218,13 @@ export const CustomerInteractionDashboard: React.FC = () => {
             const allInteractions: Interaction[] = [];
             if (!currentDealer) { setInteractions([]); setCustomerGroups([]); setIsLoading(false); return; }
 
-            const [contactSnapshot, soldSnapshot, creditSnapshot] = await Promise.all([
+            const [contactSnapshot, soldSnapshot] = await Promise.all([
                 getDocs(query(collection(db, 'dealers', currentDealer.dealerId, 'contact_submissions'), orderBy('submittedAt', 'desc'))),
-                getDocs(query(collection(db, 'dealers', currentDealer.dealerId, 'sold_vehicles'), orderBy('dateSold', 'desc'))),
-                getDocs(query(collection(db, 'dealers', currentDealer.dealerId, 'creditApplications'), orderBy('submittedAt', 'desc')))
+                getDocs(query(collection(db, 'dealers', currentDealer.dealerId, 'sold_vehicles'), orderBy('dateSold', 'desc')))
             ]);
+            const creditSnapshot = ['owner', 'admin'].includes(currentDealer.role)
+                ? await getDocs(query(collection(db, 'dealers', currentDealer.dealerId, 'creditApplications'), orderBy('submittedAt', 'desc')))
+                : null;
 
             contactSnapshot.docs.forEach(doc => {
                 const data = doc.data();
@@ -248,7 +269,7 @@ export const CustomerInteractionDashboard: React.FC = () => {
                 });
             });
 
-            creditSnapshot.docs.forEach(doc => {
+            creditSnapshot?.docs.forEach(doc => {
                 const data = doc.data();
                 allInteractions.push({
                     id: doc.id,
@@ -608,7 +629,12 @@ export const CustomerInteractionDashboard: React.FC = () => {
                             </div>
                             
                             <div className="flex gap-2">
-                                <Select value={viewMode} onValueChange={(v: any) => setViewMode(v)}>
+                                <Select
+                                    value={viewMode}
+                                    onValueChange={(value) => {
+                                        if (value === 'customers' || value === 'sales') setViewMode(value);
+                                    }}
+                                >
                                     <SelectTrigger className="w-[150px] h-11 border-slate-300">
                                         <SelectValue />
                                     </SelectTrigger>
@@ -618,7 +644,14 @@ export const CustomerInteractionDashboard: React.FC = () => {
                                     </SelectContent>
                                 </Select>
                                 
-                                <Select value={filterType} onValueChange={(v: any) => setFilterType(v)}>
+                                <Select
+                                    value={filterType}
+                                    onValueChange={(value) => {
+                                        if (value === 'all' || value === 'contact' || value === 'sale' || value === 'financing') {
+                                            setFilterType(value);
+                                        }
+                                    }}
+                                >
                                     <SelectTrigger className="w-[140px] h-11 border-slate-300">
                                         <Filter className="h-4 w-4 mr-2" />
                                         <SelectValue placeholder="Type" />
@@ -1050,6 +1083,29 @@ export const CustomerInteractionDashboard: React.FC = () => {
                                                 <div className="space-y-3">
                                                     <div><strong className="text-slate-700">Review requested:</strong> Yes</div>
                                                     <div><strong className="text-slate-700">Sent to customer:</strong> {selectedInteraction.feedbackSent ? 'Yes' : 'No'}</div>
+                                                    <Button
+                                                        type="button"
+                                                        variant="outline"
+                                                        disabled={sendingReviewFor === selectedInteraction.id || selectedInteraction.feedbackSubmitted}
+                                                        onClick={async () => {
+                                                            setSendingReviewFor(selectedInteraction.id);
+                                                            try {
+                                                                await sendReviewLink(selectedInteraction);
+                                                                toast({ title: "Review link sent", description: `A new secure link was sent to ${selectedInteraction.customerName}.` });
+                                                                await fetchInteractions();
+                                                            } catch (error) {
+                                                                toast({
+                                                                    title: "Unable to send review link",
+                                                                    description: error instanceof Error ? error.message : "The request failed.",
+                                                                    variant: "destructive"
+                                                                });
+                                                            } finally {
+                                                                setSendingReviewFor(null);
+                                                            }
+                                                        }}
+                                                    >
+                                                        {sendingReviewFor === selectedInteraction.id ? "Sending…" : selectedInteraction.feedbackSent ? "Resend secure review link" : "Send secure review link"}
+                                                    </Button>
                                                     {selectedInteraction.feedbackSentAt && (
                                                         <div><strong className="text-slate-700">Sent on:</strong> {formatDate(selectedInteraction.feedbackSentAt)}</div>
                                                     )}

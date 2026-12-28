@@ -1,12 +1,16 @@
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Menu, X, Phone, MapPin } from "lucide-react";
+import { Menu, X, Phone } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import logo from "@/assets/logo.png";
+import { usePublicDealer } from "@/contexts/PublicDealerContext";
 
 const Navigation = () => {
   const [isOpen, setIsOpen] = useState(false);
   const location = useLocation();
+  const { name: dealerName, phone: dealerPhone } = usePublicDealer();
+  const phoneDigits = dealerPhone.replace(/\D/g, "");
+  const canCallDealer = phoneDigits.length >= 10 && phoneDigits.length <= 15;
 
   const navItems = [
     { name: "Home", path: "/" },
@@ -20,7 +24,9 @@ const Navigation = () => {
 
   // Function to handle the call action
   const handleCallNow = () => {
-    window.location.href = "tel:+13024094994"; // +1 country code for US, no spaces or dashes
+    if (!canCallDealer) return;
+    const phone = dealerPhone.startsWith("+") ? `+${phoneDigits}` : phoneDigits.startsWith("1") ? `+${phoneDigits}` : `+1${phoneDigits}`;
+    window.location.href = `tel:${phone}`;
   };
 
   return (
@@ -29,10 +35,9 @@ const Navigation = () => {
         <div className="flex justify-between items-center h-16">
           {/* Logo */}
           <Link to="/" className="flex items-center space-x-3 hover:opacity-80 transition-opacity">
-            <img src={logo} alt="Savvy Dealer System" className="h-10 w-auto" />
+            <img src={logo} alt={dealerName || "Dealership"} className="h-10 w-auto" />
             <div className="hidden sm:block">
-              <h1 className="text-xl font-bold text-primary">Savvy Dealer System</h1>
-              <p className="text-xs text-muted-foreground">USA</p>
+              <h1 className="text-xl font-bold text-primary">{dealerName || "Dealership"}</h1>
             </div>
           </Link>
 
@@ -57,13 +62,9 @@ const Navigation = () => {
           <div className="hidden lg:flex items-center space-x-4">
             <div className="flex items-center space-x-2 text-sm text-muted-foreground">
               <Phone className="h-4 w-4" />
-              <span>(302) 409-4992</span>
+              <span>{dealerPhone || "Phone not configured"}</span>
             </div>
-            <div className="flex items-center space-x-2 text-sm text-muted-foreground">
-              <MapPin className="h-4 w-4" />
-              <span>USA</span>
-            </div>
-            <Button variant="hero" size="sm" onClick={handleCallNow}>
+            <Button variant="hero" size="sm" onClick={handleCallNow} disabled={!canCallDealer}>
               Call Now
             </Button>
           </div>
@@ -102,9 +103,9 @@ const Navigation = () => {
               <div className="px-4 py-2 border-t border-border mt-4">
                 <div className="flex items-center space-x-2 text-sm text-muted-foreground mb-2">
                   <Phone className="h-4 w-4" />
-                  <span>(302) 409-4992</span>
+                  <span>{dealerPhone || "Phone not configured"}</span>
                 </div>
-                <Button variant="hero" size="sm" className="w-full" onClick={handleCallNow}>
+                <Button variant="hero" size="sm" className="w-full" onClick={handleCallNow} disabled={!canCallDealer}>
                   Call Now
                 </Button>
               </div>

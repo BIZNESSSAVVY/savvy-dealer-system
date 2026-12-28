@@ -1,26 +1,20 @@
-import { Phone, MapPin, Mail, Clock } from "lucide-react";
+import { Phone } from "lucide-react";
 import { Link } from "react-router-dom";
+import { usePublicDealer } from "@/contexts/PublicDealerContext";
 
 const Footer = () => {
+  const { name: dealerName, phone: dealerPhone } = usePublicDealer();
+  const phoneDigits = dealerPhone.replace(/\D/g, "");
+  const canCallDealer = phoneDigits.length >= 10 && phoneDigits.length <= 15;
+  const phoneLink = dealerPhone.startsWith("+") ? `+${phoneDigits}` : phoneDigits.startsWith("1") ? `+${phoneDigits}` : `+1${phoneDigits}`;
+
   return (
     <footer className="bg-gradient-to-b from-background to-muted/50 border-t border-border shadow-md">
       <div className="max-w-7xl mx-auto py-8 px-4 sm:px-6 lg:px-8 grid grid-cols-1 md:grid-cols-3 gap-8 text-sm text-muted-foreground">
         {/* Dealership Info */}
         <div>
-          <h3 className="text-lg font-semibold text-foreground mb-4">Savvy Dealer System</h3>
-          <p className="mb-2">Your trusted dealership Nationwide</p>
-          <p className="flex items-center mb-2">
-            <span className="bg-primary/10 w-8 h-8 rounded-full flex items-center justify-center mr-2">
-              <MapPin className="h-4 w-4 text-primary" />
-            </span>
-            123 USA BLVD, USA 19943
-          </p>
-          <p className="flex items-center">
-            <span className="bg-primary/10 w-8 h-8 rounded-full flex items-center justify-center mr-2">
-              <Mail className="h-4 w-4 text-primary" />
-            </span>
-            biznesssavvy39@gmail.com
-          </p>
+          <h3 className="text-lg font-semibold text-foreground mb-4">{dealerName || "Dealership"}</h3>
+          <p className="mb-2">Browse inventory or contact the dealership for assistance.</p>
         </div>
 
         {/* Quick Links */}
@@ -62,15 +56,12 @@ const Footer = () => {
             <span className="bg-primary/10 w-8 h-8 rounded-full flex items-center justify-center mr-2">
               <Phone className="h-4 w-4 text-primary" />
             </span>
-            (302) 409-4992          </p>
-          <p className="flex items-center mb-2">
-            <span className="bg-primary/10 w-8 h-8 rounded-full flex items-center justify-center mr-2">
-              <Clock className="h-4 w-4 text-primary" />
-            </span>
-            Mon-Fri: 10 AM - 5 PM | Sat: 10 AM - 4 PM
+            {canCallDealer
+              ? <a href={`tel:${phoneLink}`}>{dealerPhone}</a>
+              : "Phone number not configured"}
           </p>
           <p className="text-muted-foreground mt-4">
-            &copy; {new Date().getFullYear()} Savvy Dealer System. All rights reserved.
+            &copy; {new Date().getFullYear()} {dealerName || "Dealership"}. All rights reserved.
           </p>
         </div>
       </div>

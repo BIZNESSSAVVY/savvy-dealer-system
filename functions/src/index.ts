@@ -176,8 +176,7 @@ export const testFeedback = onRequest({ cors: true }, async (req, res) => {
             res.status(503).json({ success: false, message: "Telnyx test destination or sender is not configured" });
             return;
         }
-        const feedbackLink = `${FEEDBACK_BASE_URL}?dealerId=${encodeURIComponent(dealerId)}&token=test`;
-        const message = `TEST from ${String(dealerData.name || DEALERSHIP_NAME)}: Your dealership SMS notifications are connected. ${feedbackLink}`;
+        const message = `TEST from ${String(dealerData.name || DEALERSHIP_NAME)}: Your dealership SMS notifications are connected.`;
         const smsSent = await sendTelnyxSMS(testPhone, message, senderNumber);
         if (!smsSent) {
             res.status(502).json({ success: false, message: "Telnyx did not accept the test message" });

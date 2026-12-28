@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { createUserWithEmailAndPassword, updateProfile } from "firebase/auth";
 import { httpsCallable } from "firebase/functions";
 import { auth, functions } from "@/firebaseConfig";
+import { useAuth } from "@/contexts/AuthContext";
 import { useDealer } from "@/contexts/DealerContext";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -18,6 +19,7 @@ export default function DealerRegister() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const { refreshDealerships } = useDealer();
+  const { currentUser } = useAuth();
   const navigate = useNavigate();
   const { toast } = useToast();
 
@@ -29,8 +31,10 @@ export default function DealerRegister() {
     }
     setBusy(true);
     try {
-      const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
-      await updateProfile(credential.user, { displayName: ownerName.trim() });
+      if (!currentUser) {
+        const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        await updateProfile(credential.user, { displayName: ownerName.trim() });
+      }
       const createDealer = httpsCallable(functions, "createDealer");
       await createDealer({ name: dealerName.trim() });
       await refreshDealerships();

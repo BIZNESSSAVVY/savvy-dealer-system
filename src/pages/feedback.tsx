@@ -170,6 +170,8 @@ const Feedback: React.FC = () => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               dealerId,
+              soldVehicleId: vehicleData.id,
+              feedbackToken: vehicleData.feedbackToken,
               customerName: vehicleData.customerName || 'Customer',
               customerPhone: vehicleData.customerPhone || '',
               vehicle: [vehicleData.year, vehicleData.make, vehicleData.model].filter(Boolean).join(' '),

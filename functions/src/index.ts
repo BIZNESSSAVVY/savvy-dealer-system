@@ -71,7 +71,7 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
             return;
         }
 
-        if (!!TELNYX_API_KEY || !TELNYX_FROM_NUMBER) {
+        if (!TELNYX_API_KEY || !TELNYX_FROM_NUMBER) {
             console.error('Missing Telnyx credentials');
             res.status(500).json({ success: false, message: 'SMS service not configured' });
             return;
@@ -118,7 +118,7 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
             });
         } else {
             // Update with failure status
-            await admin.firestore().collection('sold_vehicles').doc(soldVehicleId).update({
+            await admin.firestore().doc(`dealers/${dealerId}/sold_vehicles/${soldVehicleId}`).update({
                 smsStatus: 'failed',
                 lastAttempt: admin.firestore.FieldValue.serverTimestamp()
             });
@@ -161,7 +161,7 @@ export const testFeedback = onRequest({ cors: true }, async (req, res) => {
     try {
         console.log('Test feedback function triggered');
 
-        if (!!TELNYX_API_KEY || !TELNYX_FROM_NUMBER) {
+        if (!TELNYX_API_KEY || !TELNYX_FROM_NUMBER) {
             res.status(500).json({ success: false, message: 'Telnyx credentials not configured' });
             return;
         }
@@ -211,7 +211,7 @@ export const sendManagerAlert = onRequest({ cors: true }, async (req, res) => {
         const requestBody = req.body as ManagerAlertRequest;
         const { dealerId, customerName, customerPhone, vehicle, feedback } = requestBody;
 
-        if (!!TELNYX_API_KEY || !TELNYX_FROM_NUMBER) {
+        if (!TELNYX_API_KEY || !TELNYX_FROM_NUMBER) {
             res.status(500).send('Telnyx credentials not configured');
             return;
         }

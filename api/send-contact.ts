@@ -28,7 +28,7 @@ export default async function handler(req, res) {
     };
     const customerSmsPayload = {
       from: telnyxFromNumber,
-      to: phone ? (String(phone).startsWith('+') ? phone : (String(phone).replace(/\\D/g, '').startsWith('1') ? `+${String(phone).replace(/\\D/g, '')}` : `+1${String(phone).replace(/\\D/g, '')}`)) : '',
+      to: phone ? (String(phone).startsWith('+') ? phone : (String(phone).replace(/\D/g, '').startsWith('1') ? `+${String(phone).replace(/\D/g, '')}` : `+1${String(phone).replace(/\D/g, '')}`)) : '',
       text: `Thanks ${name || 'for contacting us'} — we received your message and the dealership team will be in touch shortly.`
     };
 

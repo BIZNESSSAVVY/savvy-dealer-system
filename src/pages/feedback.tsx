@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { db } from '@/firebaseConfig';
+import { PUBLIC_DEALER_ID } from '@/lib/dealerConfig';
 import { doc, getDoc, updateDoc, collection, query, where, getDocs } from 'firebase/firestore';
 
 // Your dealership info - CHANGE THESE!
@@ -50,14 +51,16 @@ const Feedback: React.FC = () => {
         console.log('🔄 Validating token:', token);
         
         // Query sold_vehicles collection for matching feedbackToken
-        const soldVehiclesRef = collection(db, 'sold_vehicles');
+        const dealerId = new URLSearchParams(window.location.search).get('dealerId') || PUBLIC_DEALER_ID;
+        if (!dealerId) { setError('This feedback link is missing its dealership reference.'); return; }
+        const soldVehiclesRef = collection(db, 'dealers', dealerId, 'sold_vehicles');
         const q = query(soldVehiclesRef, where('feedbackToken', '==', token));
         const querySnapshot = await getDocs(q);
         
         if (querySnapshot.empty) {
           // Try direct document ID as fallback
           try {
-            const vehicleDoc = await getDoc(doc(db, 'sold_vehicles', token));
+            const vehicleDoc = await getDoc(doc(db, 'dealers', dealerId, 'sold_vehicles', token));
             if (vehicleDoc.exists()) {
               const data = vehicleDoc.data() as VehicleData;
               if (data.feedbackSubmitted) {
@@ -115,7 +118,7 @@ const Feedback: React.FC = () => {
       
       // Update Firestore record
       if (vehicleData && vehicleData.id) {
-        const soldVehiclesRef = doc(db, 'sold_vehicles', vehicleData.id);
+        const soldVehiclesRef = doc(db, 'dealers', (new URLSearchParams(window.location.search).get('dealerId') || PUBLIC_DEALER_ID), 'sold_vehicles', vehicleData.id);
         await updateDoc(soldVehiclesRef, {
           feedbackSubmitted: true,
           feedbackSentiment: 'positive',

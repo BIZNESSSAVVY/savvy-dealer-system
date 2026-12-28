@@ -60,7 +60,8 @@ export const handler = async (event) => {
   if (!telnyxApiKey || !telnyxFromNumber || !notificationPhone) {
     return json(503, { error: "SMS notifications are not configured yet." });
   }
-  if (notificationEmail && (!resendApiKey || !resendFromEmail)) {
+  const customerWantsEmail = Boolean(email && preferredContact.toLowerCase() === "email");
+  if ((notificationEmail || customerWantsEmail) && (!resendApiKey || !resendFromEmail)) {
     return json(503, { error: "Email notifications are enabled but Resend is not configured." });
   }
 
@@ -71,11 +72,12 @@ export const handler = async (event) => {
     ];
     if (phone && /^(text|sms)$/i.test(preferredContact)) smsTasks.push(sendSms(phone, telnyxFromNumber,
       `Thanks ${name}. We received your message and the dealership team will be in touch shortly.`, telnyxApiKey));
-    const emailTask = notificationEmail
-      ? sendEmail(notificationEmail, resendFromEmail, `New contact request — ${subject || "General inquiry"}`,
-        `<h2>New contact request</h2><p><b>Dealership:</b> ${escapeHtml(dealerId)}</p><p><b>Name:</b> ${escapeHtml(name)}</p><p><b>Email:</b> ${escapeHtml(email)}</p><p><b>Phone:</b> ${escapeHtml(phone)}</p><p><b>Subject:</b> ${escapeHtml(subject)}</p><p><b>Preferred contact:</b> ${escapeHtml(preferredContact)}</p><p><b>Message:</b><br>${escapeHtml(message)}</p>`, resendApiKey)
-      : Promise.resolve();
-    await Promise.all([...smsTasks, emailTask]);
+    const emailTasks = [];
+    if (notificationEmail) emailTasks.push(sendEmail(notificationEmail, resendFromEmail, `New contact request — ${subject || "General inquiry"}`,
+      `<h2>New contact request</h2><p><b>Dealership:</b> ${escapeHtml(dealerId)}</p><p><b>Name:</b> ${escapeHtml(name)}</p><p><b>Email:</b> ${escapeHtml(email)}</p><p><b>Phone:</b> ${escapeHtml(phone)}</p><p><b>Subject:</b> ${escapeHtml(subject)}</p><p><b>Preferred contact:</b> ${escapeHtml(preferredContact)}</p><p><b>Message:</b><br>${escapeHtml(message)}</p>`, resendApiKey));
+    if (customerWantsEmail) emailTasks.push(sendEmail(email, resendFromEmail, `We received your message — ${subject || "General inquiry"}`,
+      `<p>Hi ${escapeHtml(name)},</p><p>Thank you for contacting the dealership. We received your message and the team will follow up using your preferred contact method.</p>`, resendApiKey));
+    await Promise.all([...smsTasks, ...emailTasks]);
     return json(200, { success: true, message: "Contact notifications sent." });
   } catch (error) {
     console.error("Contact notification delivery failed:", error instanceof Error ? error.message : "Unknown error");

@@ -25,7 +25,7 @@ export function submitCustomerFeedback(input: {
   sentiment: "positive" | "neutral" | "negative";
   feedbackText: string;
 }): Promise<{ success: boolean; smsSent: boolean }> {
-  return request(`${FUNCTIONS_BASE_URL}/submitCustomerFeedback`, {
+  return request<{ success: boolean; smsSent: boolean }>(`${FUNCTIONS_BASE_URL}/submitCustomerFeedback`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input)

@@ -69,7 +69,7 @@ export const handler = async (event) => {
       sendSms(notificationPhone, telnyxFromNumber,
         `New contact request for dealership ${dealerId}.\nName: ${name}\nPhone: ${phone || "Not provided"}\nEmail: ${email || "Not provided"}\nSubject: ${subject || "General inquiry"}\nPreferred contact: ${preferredContact || "Not specified"}\nMessage: ${message}`, telnyxApiKey)
     ];
-    if (phone) smsTasks.push(sendSms(phone, telnyxFromNumber,
+    if (phone && /^(text|sms)$/i.test(preferredContact)) smsTasks.push(sendSms(phone, telnyxFromNumber,
       `Thanks ${name}. We received your message and the dealership team will be in touch shortly.`, telnyxApiKey));
     const emailTask = notificationEmail
       ? sendEmail(notificationEmail, resendFromEmail, `New contact request — ${subject || "General inquiry"}`,

@@ -86,7 +86,7 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
 
         // Generate unique feedback token
         const feedbackToken = `${soldVehicleId}_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-        const feedbackLink = `${FEEDBACK_BASE_URL}?token=${feedbackToken}`;
+        const feedbackLink = `${FEEDBACK_BASE_URL}?dealerId=${encodeURIComponent(dealerId)}&token=${feedbackToken}`;
 
         const dealerSnapshot = await admin.firestore().doc(`dealers/${dealerId}`).get();
         if (!dealerSnapshot.exists || dealerSnapshot.data()?.status !== 'active') {

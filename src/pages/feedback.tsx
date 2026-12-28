@@ -1,24 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { db } from '@/firebaseConfig';
 import { PUBLIC_DEALER_ID } from '@/lib/dealerConfig';
-import { doc, getDoc, updateDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { getFeedbackDetails, submitCustomerFeedback } from '@/lib/customerFeedback';
 
 // Your dealership info - CHANGE THESE!
-const DEALERSHIP_NAME = 'Savvy Dealer System';
 const GOOGLE_REVIEW_LINK = 'https://g.page/r/YOUR_GOOGLE_REVIEW_LINK/review';
-const MANAGER_PHONE = '(302) 409-4992';
 
 // Define types
 interface VehicleData {
   id: string;
-  customerName: string;
-  customerPhone: string;
-  year: number;
-  make: string;
-  model: string;
-  feedbackSubmitted?: boolean;
-  feedbackToken?: string;
+  dealerName: string;
+  vehicle: string;
 }
 
 const Feedback: React.FC = () => {
@@ -37,157 +29,84 @@ const Feedback: React.FC = () => {
   const [feedbackText, setFeedbackText] = useState<string>('');
   const [error, setError] = useState<string>('');
 
-  // 1. VALIDATE TOKEN AND FETCH VEHICLE DATA
+  const dealerId = new URLSearchParams(window.location.search).get('dealerId') || PUBLIC_DEALER_ID;
+  const dealerDisplayName = vehicleData?.dealerName || "the dealership";
+  const vehicleDisplayName = vehicleData?.vehicle || "your vehicle";
+
+  // Validate the one-time link through the server; never expose raw sale documents to the public.
   useEffect(() => {
+    let active = true;
     async function validateToken() {
-      if (!token) {
-        setError('No feedback token provided');
+      if (!token || !dealerId) {
+        setError(!token ? 'No feedback token provided' : 'This feedback link is missing its dealership reference.');
         setLoading(false);
         return;
       }
-
       try {
         setLoading(true);
-        console.log('🔄 Validating token:', token);
-        
-        // Query sold_vehicles collection for matching feedbackToken
-        const dealerId = new URLSearchParams(window.location.search).get('dealerId') || PUBLIC_DEALER_ID;
-        if (!dealerId) { setError('This feedback link is missing its dealership reference.'); return; }
-        const soldVehiclesRef = collection(db, 'dealers', dealerId, 'sold_vehicles');
-        const q = query(soldVehiclesRef, where('feedbackToken', '==', token));
-        const querySnapshot = await getDocs(q);
-        
-        if (querySnapshot.empty) {
-          // Try direct document ID as fallback
-          try {
-            const vehicleDoc = await getDoc(doc(db, 'dealers', dealerId, 'sold_vehicles', token));
-            if (vehicleDoc.exists()) {
-              const data = vehicleDoc.data() as VehicleData;
-              if (data.feedbackSubmitted) {
-                setError('Feedback already submitted. Thank you!');
-              } else {
-                setVehicleData(data);
-              }
-            } else {
-              setError('Invalid or expired feedback link');
-            }
-          } catch (fallbackError) {
-            setError('Invalid feedback link. Please check the URL.');
-          }
-        } else {
-          // Found by feedbackToken field
-          const doc = querySnapshot.docs[0];
-          const data = doc.data() as VehicleData;
-          
-          if (data.feedbackSubmitted) {
-            setError('Feedback already submitted. Thank you!');
-          } else {
-            setVehicleData({ id: doc.id, ...data });
-          }
-        }
-
+        const details = await getFeedbackDetails(dealerId, token);
+        if (active) setVehicleData({
+          id: details.saleId,
+          dealerName: details.dealerName,
+          vehicle: details.vehicle
+        });
       } catch (error) {
-        console.error('❌ Error validating token:', error);
-        setError('Unable to load feedback form');
+        if (active) setError(error instanceof Error ? error.message : 'Unable to load feedback form');
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
-
     validateToken();
-  }, [token]);
+    return () => { active = false; };
+  }, [token, dealerId]);
 
-  // 2. HANDLE SENTIMENT SELECTION
   const handleSentimentSelect = (selectedSentiment: 'positive' | 'neutral' | 'negative') => {
     setSentiment(selectedSentiment);
-    
-    // Positive → Go directly to Google
     if (selectedSentiment === 'positive') {
       handlePositiveFeedback();
-    } 
-    // Neutral/Negative → Show feedback form
-    else {
+    } else {
       setStep('feedback');
     }
   };
 
-  // 3. POSITIVE FEEDBACK → REDIRECT TO GOOGLE
   const handlePositiveFeedback = async () => {
+    if (!vehicleData || !dealerId || !token) return;
     try {
       setSubmitting(true);
-      
-      // Update Firestore record
-      if (vehicleData && vehicleData.id) {
-        const soldVehiclesRef = doc(db, 'dealers', (new URLSearchParams(window.location.search).get('dealerId') || PUBLIC_DEALER_ID), 'sold_vehicles', vehicleData.id);
-        await updateDoc(soldVehiclesRef, {
-          feedbackToken: vehicleData.feedbackToken,
-          feedbackSubmitted: true,
-          feedbackSentiment: 'positive',
-          feedbackSubmittedAt: new Date().toISOString(),
-          status: 'google_redirected'
-        });
-      }
-
-      // Redirect to Google Reviews
+      await submitCustomerFeedback({
+        dealerId,
+        saleId: vehicleData.id,
+        token,
+        sentiment: 'positive',
+        feedbackText: ''
+      });
       window.location.href = GOOGLE_REVIEW_LINK;
-
     } catch (error) {
-      console.error('❌ Error updating positive feedback:', error);
-      alert('Unable to save feedback. Please try again.');
+      console.error('Positive feedback submission failed:', error);
+      alert(error instanceof Error ? error.message : 'Unable to save feedback. Please try again.');
+      setSubmitting(false);
     }
   };
 
-  // 4. NEUTRAL/NEGATIVE FEEDBACK → SAVE AND SHOW APOLOGY
   const handleSubmitFeedback = async () => {
     if (!feedbackText.trim()) {
       alert('Please share your experience to help us improve');
       return;
     }
-
+    if (!vehicleData || !dealerId || !token || !sentiment) return;
     try {
       setSubmitting(true);
-
-      // Update Firestore record
-      if (vehicleData && vehicleData.id) {
-        const soldVehiclesRef = doc(db, 'sold_vehicles', vehicleData.id);
-        await updateDoc(soldVehiclesRef, {
-          feedbackSubmitted: true,
-          feedbackSentiment: sentiment,
-          feedbackText: feedbackText,
-          feedbackSubmittedAt: new Date().toISOString(),
-          status: 'needs_followup',
-          managerAlert: true,
-          alertTime: new Date().toISOString()
-        });
-      }
-
-      // Notify the dealership manager through Telnyx when feedback needs follow-up.
-      if (vehicleData) {
-        const dealerId = new URLSearchParams(window.location.search).get('dealerId') || PUBLIC_DEALER_ID;
-        try {
-          await fetch('https://us-central1-savvy-ds-49b12.cloudfunctions.net/sendManagerAlert', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              dealerId,
-              soldVehicleId: vehicleData.id,
-              feedbackToken: vehicleData.feedbackToken,
-              customerName: vehicleData.customerName || 'Customer',
-              customerPhone: vehicleData.customerPhone || '',
-              vehicle: [vehicleData.year, vehicleData.make, vehicleData.model].filter(Boolean).join(' '),
-              feedback: feedbackText
-            })
-          });
-        } catch (notificationError) {
-          console.error('Manager alert notification failed:', notificationError);
-        }
-      }
-      // Move to completion step
+      await submitCustomerFeedback({
+        dealerId,
+        saleId: vehicleData.id,
+        token,
+        sentiment: sentiment as 'neutral' | 'negative',
+        feedbackText
+      });
       setStep('complete');
-
     } catch (error) {
-      console.error('❌ Error submitting feedback:', error);
-      alert('Unable to submit feedback. Please try again.');
+      console.error('Feedback submission failed:', error);
+      alert(error instanceof Error ? error.message : 'Unable to submit feedback. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -245,7 +164,7 @@ const Feedback: React.FC = () => {
           </h2>
           <p className="text-gray-600 mt-2">
             {step === 'sentiment' && vehicleData && 
-              `with your ${vehicleData.year} ${vehicleData.make} ${vehicleData.model} from ${DEALERSHIP_NAME}`}
+              `with your ${vehicleDisplayName} from ${dealerDisplayName}`}
             {step === 'feedback' && 
               'Please share details so we can make it right'}
             {step === 'complete' && 
@@ -411,7 +330,7 @@ const Feedback: React.FC = () => {
         <div className="px-6 pb-6 pt-4 border-t text-center">
           <p className="text-xs text-gray-500">
             {step !== 'complete' && 'Your feedback is confidential and only shared with our management team.'}
-            {DEALERSHIP_NAME} • {MANAGER_PHONE}
+            {DEALERSHIP_NAME} • Contact your dealership
           </p>
         </div>
       </div>

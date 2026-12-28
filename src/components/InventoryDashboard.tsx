@@ -9,7 +9,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 
 // FIREBASE IMPORTS
-import { db, storage } from '@/firebaseConfig';
+import { auth, db, storage } from '@/firebaseConfig';
 import { useDealer } from '@/contexts/DealerContext';
 import { collection, doc, getDocs, deleteDoc, updateDoc, setDoc, query, where, orderBy, limit, addDoc } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
@@ -48,11 +48,13 @@ const sendReviewLinkToCustomer = async (soldVehicleData: {
 }) => {
     try {
         // REPLACE THIS URL WITH YOUR ACTUAL CLOUD FUNCTION URL AFTER DEPLOYMENT
+        const idToken = await auth.currentUser?.getIdToken();
+        if (!idToken) throw new Error('Your session has expired. Please sign in again.');
         const response = await fetch(
             'https://us-central1-savvy-ds-49b12.cloudfunctions.net/sendReviewLink',
             {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
                 body: JSON.stringify(soldVehicleData)
             }
         );

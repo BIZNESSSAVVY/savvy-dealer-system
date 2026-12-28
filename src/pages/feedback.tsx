@@ -288,10 +288,9 @@ const Feedback: React.FC = () => {
                 {sentiment === 'negative' ? (
                   <>
                     <div className="p-4 bg-red-50 rounded border border-red-200 text-left">
-                      <p className="font-medium text-red-800">⚠️ Manager Alert Sent</p>
+                      <p className="font-medium text-red-800">⚠️ Feedback Sent to Management</p>
                       <p className="text-sm text-red-700 mt-1">
-                        Our manager <strong>{DEALERSHIP_NAME}</strong> has been notified and will contact you at{' '}
-                        <strong>{vehicleData?.customerPhone || 'your provided number'}</strong> within 24 hours.
+                        The management team at <strong>{dealerDisplayName}</strong> has received your feedback and will review it.
                       </p>
                     </div>
                     <p className="text-gray-600">
@@ -318,7 +317,7 @@ const Feedback: React.FC = () => {
                     onClick={() => navigate('/')}
                     className="w-full bg-blue-600 text-white px-4 py-2 rounded font-medium hover:bg-blue-700 transition"
                   >
-                    Return to {DEALERSHIP_NAME} Website
+                    Return to {dealerDisplayName} Website
                   </button>
                 </div>
               </div>
@@ -330,7 +329,7 @@ const Feedback: React.FC = () => {
         <div className="px-6 pb-6 pt-4 border-t text-center">
           <p className="text-xs text-gray-500">
             {step !== 'complete' && 'Your feedback is confidential and only shared with our management team.'}
-            {DEALERSHIP_NAME} • Contact your dealership
+            {dealerDisplayName} • Thank you for your feedback
           </p>
         </div>
       </div>

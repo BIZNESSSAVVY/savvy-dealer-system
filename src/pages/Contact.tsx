@@ -46,7 +46,7 @@ const Contact = () => {
 
       // Send notifications via API endpoint
       try {
-        const response = await fetch('/api/send-contact', {
+        const response = await fetch('https://us-central1-savvy-ds-49b12.cloudfunctions.net/sendContactNotifications', {
           method: 'POST',
           headers: { 
             'Content-Type': 'application/json',

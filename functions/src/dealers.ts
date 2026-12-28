@@ -35,6 +35,8 @@ export const createDealer = onCall(async (request) => {
   const name = clean(request.data?.name, 100);
   const managerPhone = clean(request.data?.managerPhone, 30);
   const websiteUrl = clean(request.data?.websiteUrl, 500);
+  const googleReviewUrl = clean(request.data?.googleReviewUrl, 500);
+  if (googleReviewUrl && !/^https:\/\//i.test(googleReviewUrl)) throw new HttpsError("invalid-argument", "Google review URL must use HTTPS.");
   if (name.length < 2 || !managerPhone) throw new HttpsError("invalid-argument", "Dealership name and contact phone are required.");
 
   const dealerRef = db.collection("dealers").doc();
@@ -44,6 +46,7 @@ export const createDealer = onCall(async (request) => {
     phone: managerPhone,
     managerPhone,
     websiteUrl,
+    googleReviewUrl,
     createdBy: user.uid,
     createdAt: FieldValue.serverTimestamp(),
     status: "active"
@@ -381,6 +384,7 @@ export const getFeedbackDetails = onRequest({ cors: true, maxInstances: 20 }, as
     res.status(200).json({
       saleId: sale.id,
       dealerName: clean(dealer.data()?.name, 100),
+      googleReviewUrl: clean(dealer.data()?.googleReviewUrl, 500),
       vehicle: [data.year, data.make, data.model].filter(Boolean).join(" ")
     });
   } catch (error) {

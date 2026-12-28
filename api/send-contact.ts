@@ -4,35 +4,32 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  const { name, email, phone, message, subject, preferredContact } = req.body;
+  const { dealerId, name, email, phone, message, subject, preferredContact } = req.body;
 
+  const telnyxApiKey = process.env.TELNYX_API_KEY;
+  const telnyxFromNumber = process.env.TELNYX_FROM_NUMBER;
   const clicksUsername = process.env.CLICKSEND_USERNAME;
   const clicksApiKey = process.env.CLICKSEND_API_KEY;
   const notificationPhone = process.env.NOTIFICATION_PHONE;
   const notificationEmail = process.env.NOTIFICATION_EMAIL; // Updated to use environment variable
 
-  if (!clicksUsername || !clicksApiKey || !notificationPhone) {
+  if (!dealerId || !telnyxApiKey || !telnyxFromNumber || !notificationPhone || !clicksUsername || !clicksApiKey) {
     return res.status(500).json({ error: "Missing environment variables" });
   }
 
   try {
     const authString = Buffer.from(`${clicksUsername}:${clicksApiKey}`).toString('base64');
 
-    // SMS Payload
-    const smsPayload = {
-      messages: [
-        {
-          from: "+18448815243",
-          to: notificationPhone,
-          body: `New Contact Form\n\n` +
-                `Name: ${name || 'N/A'}\n` +
-                `Email: ${email || 'N/A'}\n` +
-                `Phone: ${phone || 'N/A'}\n` +
-                `Subject: ${subject || 'N/A'}\n` +
-                `Preferred: ${preferredContact || 'N/A'}\n\n` +
-                `Message: ${message || 'N/A'}`
-        }
-      ]
+    // Telnyx SMS to the dealership, plus an acknowledgement to the customer.
+    const managerSmsPayload = {
+      from: telnyxFromNumber,
+      to: notificationPhone,
+      text: `New Contact Form for dealer ${dealerId}\nName: ${name || 'N/A'}\nEmail: ${email || 'N/A'}\nPhone: ${phone || 'N/A'}\nSubject: ${subject || 'N/A'}\nPreferred: ${preferredContact || 'N/A'}\nMessage: ${message || 'N/A'}`
+    };
+    const customerSmsPayload = {
+      from: telnyxFromNumber,
+      to: phone ? (String(phone).startsWith('+') ? phone : (String(phone).replace(/\\D/g, '').startsWith('1') ? `+${String(phone).replace(/\\D/g, '')}` : `+1${String(phone).replace(/\\D/g, '')}`)) : '',
+      text: `Thanks ${name || 'for contacting us'} — we received your message and the dealership team will be in touch shortly.`
     };
 
     // Email Payload with verified email_address_id
@@ -62,20 +59,30 @@ export default async function handler(req, res) {
             `Submitted: ${new Date().toLocaleString('en-US', { timeZone: 'America/New_York' })}`
     };
 
-    console.log("ClickSend SMS Payload:", JSON.stringify(smsPayload, null, 2));
+    console.log("Telnyx SMS payload prepared for dealership notification.");
     console.log("ClickSend Email Payload:", JSON.stringify(emailPayload, null, 2));
 
-    // Send SMS
-    const smsResponse = await fetch("https://rest.clicksend.com/v3/sms/send", {
+    // Send the dealership notification through Telnyx.
+    const smsResponse = await fetch("https://api.telnyx.com/v2/messages", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Authorization": `Basic ${authString}`
+        "Authorization": `Bearer ${telnyxApiKey}`
       },
-      body: JSON.stringify(smsPayload)
+      body: JSON.stringify(managerSmsPayload)
     });
-
     const smsData = await smsResponse.json();
+
+    // Send an acknowledgement to the customer when a phone number was supplied.
+    const customerSmsResponse = customerSmsPayload.to ? await fetch("https://api.telnyx.com/v2/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${telnyxApiKey}`
+      },
+      body: JSON.stringify(customerSmsPayload)
+    }) : null;
+    const customerSmsData = customerSmsResponse ? await customerSmsResponse.json() : null;
 
     // Send Email
     const emailResponse = await fetch("https://rest.clicksend.com/v3/email/send", {
@@ -90,19 +97,17 @@ export default async function handler(req, res) {
     const emailData = await emailResponse.json();
 
     const responseDetails = {
-      sms: {
-        status: smsResponse.status,
-        body: smsData
-      },
+      sms: { status: smsResponse.status, body: smsData },
+      customerSms: customerSmsResponse ? { status: customerSmsResponse.status, body: customerSmsData } : { status: "not-requested" },
       email: {
         status: emailResponse.status,
         body: emailData
       }
     };
 
-    console.log("ClickSend Response:", JSON.stringify(responseDetails, null, 2));
+    console.log("Notification response:", JSON.stringify(responseDetails, null, 2));
 
-    const smsSuccess = smsResponse.ok;
+    const smsSuccess = smsResponse.ok && (!customerSmsResponse || customerSmsResponse.ok);
     const emailSuccess = emailResponse.ok;
 
     if (!smsSuccess || !emailSuccess) {
@@ -116,7 +121,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
-      message: "SMS and Email sent successfully",
+      message: "Telnyx SMS notifications and email sent successfully",
       smsSuccess,
       emailSuccess,
       responseDetails

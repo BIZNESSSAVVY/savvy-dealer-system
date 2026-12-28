@@ -48,14 +48,15 @@ interface SendReviewRequest {
     soldVehicleId: string;
 }
 
-const WEBSITE_URL = 'https://savvy-dealer-system.vercel.app';
+const APP_BASE_URL = (process.env.APP_BASE_URL || 'https://savvy-dealer-system.netlify.app').replace(/\/$/, '');
+const WEBSITE_URL = APP_BASE_URL;
 const TELNYX_URL = 'https://api.telnyx.com/v2/messages';
 const DEALERSHIP_NAME = 'Savvy Dealer System';
-const FEEDBACK_BASE_URL = 'https://savvy-dealer-system.vercel.app/feedback';
+const FEEDBACK_BASE_URL = `${APP_BASE_URL}/feedback`;
 
 const TELNYX_API_KEY = process.env.TELNYX_API_KEY || '';
 const TELNYX_FROM_NUMBER = process.env.TELNYX_FROM_NUMBER || '';
-const TELNYX_MANAGER_PHONE = process.env.MANAGER_PHONE || '+13024094992';
+const TELNYX_MANAGER_PHONE = process.env.MANAGER_PHONE || '';
 
 // ================ SEND REVIEW LINK (CALLED IMMEDIATELY) ================
 export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {

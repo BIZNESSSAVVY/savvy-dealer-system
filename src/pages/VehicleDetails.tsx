@@ -5,9 +5,8 @@ import { useParams, useNavigate } from "react-router-dom";
 import { ChevronLeft, Calendar, Gauge, Fuel, Phone, MessageCircle, Calculator, Car, Palette, Ruler, Check, ChevronRight, Hash } from "lucide-react";
 
 // FIREBASE IMPORTS
-import { db } from '@/firebaseConfig';
 import { PUBLIC_DEALER_ID } from '@/lib/dealerConfig';
-import { doc, getDoc, DocumentSnapshot, DocumentData } from 'firebase/firestore';
+import { getPublicVehicle } from '@/lib/publicInventory';
 
 // UI COMPONENT IMPORTS
 import { Button } from "@/components/ui/button";
@@ -73,14 +72,10 @@ const VehicleDetails = () => {
             if (!PUBLIC_DEALER_ID) { setError("This dealership website has not been configured yet."); setLoading(false); return; }
 
             try {
-                const docRef = doc(db, "dealers", PUBLIC_DEALER_ID, "inventory", id);
-                const docSnap: DocumentSnapshot<DocumentData> = await getDoc(docRef);
-
-                if (docSnap.exists()) {
-                    const data = docSnap.data();
-
+                const data = await getPublicVehicle(PUBLIC_DEALER_ID, id);
+                if (data) {
                     const fetchedVehicle: Vehicle = {
-                        id: docSnap.id,
+                        id: data.id,
                         make: data.make || '',
                         model: data.model || '',
                         year: data.year || new Date().getFullYear(),
@@ -104,7 +99,6 @@ const VehicleDetails = () => {
                         mpg: data.mpg || 'N/A',
                         bodyStyle: data.bodyStyle || 'N/A',
                     };
-
                     setVehicle(fetchedVehicle);
                     setLoanAmount(fetchedVehicle.price.toString());
                 } else {
@@ -112,7 +106,7 @@ const VehicleDetails = () => {
                 }
             } catch (err) {
                 console.error("Error fetching vehicle:", err);
-                setError("Failed to load vehicle details. Please check your Firebase connection.");
+                setError("Failed to load vehicle details. Please try again.");
             } finally {
                 setLoading(false);
             }

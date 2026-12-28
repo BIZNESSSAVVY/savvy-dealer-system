@@ -11,6 +11,7 @@ import Footer from "./components/Footer";
 
 // 🎯 NEW: Auth Provider and Protected Route
 import { AuthProvider } from "./contexts/AuthContext";
+import { DealerProvider } from "./contexts/DealerContext";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 
 // Page Imports
@@ -24,6 +25,7 @@ import NotFound from "./pages/NotFound";
 
 // Admin Pages
 import AdminLogin from "./pages/admin/AdminLogin";
+import DealerRegister from "./pages/admin/DealerRegister";
 import { InventoryDashboard } from "./components/InventoryDashboard";
 
 // 🎯 NEW: Feedback Page Import - FIXED: Capitalize component name
@@ -38,6 +40,7 @@ const App = () => (
       <Sonner />
       <BrowserRouter>
         <AuthProvider>
+          <DealerProvider>
           <div className="flex flex-col min-h-screen bg-background">
             <Navigation />
             <main className="flex-1">
@@ -56,6 +59,7 @@ const App = () => (
 
                 {/* Admin Login Route (Public) */}
                 <Route path="/admin/login" element={<AdminLogin />} />
+                <Route path="/admin/register" element={<DealerRegister />} />
                 
                 {/* Protected Admin Dashboard Route */}
                 <Route 
@@ -74,6 +78,7 @@ const App = () => (
             <Footer />
             <Chatbot />
           </div>
+          </DealerProvider>
         </AuthProvider>
       </BrowserRouter>
     </TooltipProvider>

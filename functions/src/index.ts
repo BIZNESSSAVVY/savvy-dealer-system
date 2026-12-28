@@ -10,16 +10,6 @@ interface TelnyxResponse {
     errors?: Array<{ code?: string; detail?: string }>;
 }
 
-interface ManagerAlertRequest {
-    dealerId: string;
-    soldVehicleId: string;
-    feedbackToken: string;
-    customerName: string;
-    customerPhone: string;
-    vehicle: string;
-    feedback: string;
-}
-
 interface SendReviewRequest {
     dealerId: string;
     customerName: string;
@@ -191,68 +181,11 @@ export const testFeedback = onRequest({ cors: true }, async (req, res) => {
 });
 
 // ================ SEND MANAGER ALERT ================
-export const sendManagerAlert = onRequest({ cors: true }, async (req, res) => {
-    try {
-        if (req.method !== 'POST') {
-            res.status(405).send('Method not allowed');
-            return;
-        }
-
-        const requestBody = req.body as ManagerAlertRequest;
-        const { dealerId, soldVehicleId, feedbackToken, customerName, customerPhone, vehicle, feedback } = requestBody;
-
-        if (!dealerId || !soldVehicleId || !feedbackToken || !TELNYX_API_KEY) {
-            res.status(400).send('Dealer, sale, feedback token, and Telnyx configuration are required');
-            return;
-        }
-
-        const saleSnapshot = await admin.firestore().doc(`dealers/${dealerId}/sold_vehicles/${soldVehicleId}`).get();
-        const saleData = saleSnapshot.data();
-        if (!saleSnapshot.exists || saleData?.feedbackToken !== feedbackToken || saleData?.feedbackSubmitted !== true) {
-            res.status(403).json({ success: false, message: 'Feedback token is invalid or has not been submitted' });
-            return;
-        }
-        const dealerSnapshot = await admin.firestore().doc(`dealers/${dealerId}`).get();
-        if (!dealerSnapshot.exists || dealerSnapshot.data()?.status !== 'active') {
-            res.status(404).json({ success: false, message: 'Dealership not found or inactive' });
-            return;
-        }
-        const dealerData = dealerSnapshot.data() || {};
-        const managerPhone = String(dealerData.managerPhone || TELNYX_MANAGER_PHONE);
-        const senderNumber = String(dealerData.telnyxFromNumber || TELNYX_FROM_NUMBER);
-        if (!senderNumber) {
-            res.status(500).json({ success: false, message: 'Telnyx sending number is not configured for this dealership' });
-            return;
-        }
-        const managerMessage = `NEGATIVE FEEDBACK ALERT: ${customerName} (${customerPhone}) for ${vehicle}. Feedback: "${feedback.substring(0, 150)}..."`;
-
-        console.log(`Sending manager alert: ${managerMessage}`);
-        const smsSent = await sendTelnyxSMS(managerPhone, managerMessage, senderNumber);
-
-        if (smsSent) {
-            const alertsRef = admin.firestore().collection(`dealers/${dealerId}/manager_alerts`);
-            await alertsRef.add({
-                type: 'negative_feedback',
-                customerName,
-                customerPhone,
-                vehicle,
-                feedback,
-                createdAt: admin.firestore.FieldValue.serverTimestamp(),
-                status: 'unread',
-                priority: 'high',
-                smsSent: true
-            });
-
-            res.status(200).json({ success: true, message: 'Manager alerted via SMS' });
-        } else {
-            res.status(500).json({ success: false, message: 'Failed to send manager alert' });
-        }
-
-    } catch (error: unknown) {
-        const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-        console.error('Manager alert error:', errorMessage);
-        res.status(500).json({ success: false, message: 'Error sending manager alert', error: errorMessage });
-    }
+export const sendManagerAlert = onRequest({ cors: true }, async (_req, res) => {
+    res.status(410).json({
+        success: false,
+        message: "Customer feedback alerts are now created atomically by submitCustomerFeedback."
+    });
 });
 
 // ================ HELPER FUNCTIONS ================

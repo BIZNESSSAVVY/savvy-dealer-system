@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { httpsCallable } from "firebase/functions";
-import { functions } from "@/firebaseConfig";
+import { auth, functions } from "@/firebaseConfig";
 import { useAuth } from "@/contexts/AuthContext";
 
 export interface DealerMembership {
@@ -24,7 +24,8 @@ export const DealerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [loading, setLoading] = useState(true);
 
   const refreshDealerships = useCallback(async () => {
-    if (!currentUser) {
+    const activeUser = auth.currentUser;
+    if (!activeUser) {
       setDealerships([]);
       setCurrentDealer(null);
       setLoading(false);
@@ -36,7 +37,7 @@ export const DealerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setDealerships(items);
     setCurrentDealer((previous) => items.find((item) => item.dealerId === previous?.dealerId) || items[0] || null);
     return items;
-  }, [currentUser]);
+  }, []);
 
   useEffect(() => {
     let active = true;

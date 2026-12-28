@@ -1,0 +1,406 @@
+import { createHash, randomBytes } from "node:crypto";
+import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import { HttpsError, onCall, onRequest } from "firebase-functions/v2/https";
+
+const db = getFirestore();
+
+type Role = "owner" | "admin" | "sales" | "inventory";
+const validRoles: Role[] = ["owner", "admin", "sales", "inventory"];
+const clean = (value: unknown, max = 120) =>
+  typeof value === "string" ? value.trim().slice(0, max) : "";
+
+function requireUser(request: { auth?: { uid: string; token: Record<string, unknown> } | null }) {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Sign in is required.");
+  return request.auth;
+}
+
+function hashToken(token: string) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+async function requireManager(dealerId: string, uid: string) {
+  const member = await db.doc(`dealers/${dealerId}/members/${uid}`).get();
+  const data = member.data();
+  if (!member.exists || data?.active !== true || !["owner", "admin"].includes(data.role)) {
+    throw new HttpsError("permission-denied", "An active dealership owner or admin is required.");
+  }
+  return data.role as "owner" | "admin";
+}
+
+/** Creates the dealer and its first owner membership atomically. */
+export const createDealer = onCall(async (request) => {
+  const user = requireUser(request);
+  const name = clean(request.data?.name, 100);
+  if (name.length < 2) throw new HttpsError("invalid-argument", "Enter a dealership name.");
+
+  const dealerRef = db.collection("dealers").doc();
+  const batch = db.batch();
+  batch.create(dealerRef, {
+    name,
+    createdBy: user.uid,
+    createdAt: FieldValue.serverTimestamp(),
+    status: "active"
+  });
+  batch.create(dealerRef.collection("members").doc(user.uid), {
+    uid: user.uid,
+    role: "owner",
+    displayName: clean(user.token.name, 120),
+    email: clean(user.token.email, 254).toLowerCase(),
+    active: true,
+    createdAt: FieldValue.serverTimestamp()
+  });
+  batch.create(dealerRef.collection("activity").doc(), {
+    type: "dealer.created",
+    actorUid: user.uid,
+    createdAt: FieldValue.serverTimestamp()
+  });
+  await batch.commit();
+  return { dealerId: dealerRef.id };
+});
+
+/** Issues a single-use, seven-day invitation. The raw token is returned once for delivery by a trusted email service. */
+export const inviteDealerMember = onCall(async (request) => {
+  const user = requireUser(request);
+  const dealerId = clean(request.data?.dealerId, 128);
+  const email = clean(request.data?.email, 254).toLowerCase();
+  const requestedRole = clean(request.data?.role, 20) as Role;
+  if (!dealerId || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !validRoles.includes(requestedRole)) {
+    throw new HttpsError("invalid-argument", "A valid dealer, email, and role are required.");
+  }
+  const callerRole = await requireManager(dealerId, user.uid);
+  if (requestedRole === "owner" || (requestedRole === "admin" && callerRole !== "owner")) {
+    throw new HttpsError("permission-denied", "Only an owner can invite an admin; ownership cannot be granted by invitation.");
+  }
+  const token = randomBytes(32).toString("base64url");
+  const inviteId = hashToken(token);
+  await db.doc(`dealers/${dealerId}/invitations/${inviteId}`).create({
+    email,
+    role: requestedRole,
+    invitedBy: user.uid,
+    createdAt: FieldValue.serverTimestamp(),
+    expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    acceptedAt: null
+  });
+  return { token, dealerId, email, role: requestedRole, expiresInDays: 7 };
+});
+
+/** Accepts an invitation only when the signed-in, verified email matches. */
+export const acceptDealerInvite = onCall(async (request) => {
+  const user = requireUser(request);
+  if (user.token.email_verified !== true) {
+    throw new HttpsError("failed-precondition", "Verify your email before accepting an invitation.");
+  }
+  const dealerId = clean(request.data?.dealerId, 128);
+  const token = clean(request.data?.token, 128);
+  const email = clean(user.token.email, 254).toLowerCase();
+  if (!dealerId || token.length < 32 || !email) {
+    throw new HttpsError("invalid-argument", "A valid invitation and verified email are required.");
+  }
+  const inviteRef = db.doc(`dealers/${dealerId}/invitations/${hashToken(token)}`);
+  const memberRef = db.doc(`dealers/${dealerId}/members/${user.uid}`);
+  const activityRef = db.collection(`dealers/${dealerId}/activity`).doc();
+  await db.runTransaction(async (tx) => {
+    const [invite, member] = await Promise.all([tx.get(inviteRef), tx.get(memberRef)]);
+    const data = invite.data();
+    if (!invite.exists || !data || data.acceptedAt || data.email !== email ||
+        !(data.expiresAt?.toDate?.() instanceof Date) || data.expiresAt.toDate().getTime() <= Date.now()) {
+      throw new HttpsError("permission-denied", "This invitation is invalid, expired, or already used.");
+    }
+    if (member.exists && member.data()?.active === true) {
+      throw new HttpsError("already-exists", "You already have active access to this dealership.");
+    }
+    tx.set(memberRef, {
+      uid: user.uid,
+      role: data.role,
+      displayName: clean(user.token.name, 120),
+      email,
+      active: true,
+      createdAt: FieldValue.serverTimestamp()
+    });
+    tx.update(inviteRef, { acceptedAt: FieldValue.serverTimestamp(), acceptedBy: user.uid });
+    tx.create(activityRef, {
+      type: "member.invited.accepted",
+      actorUid: user.uid,
+      createdAt: FieldValue.serverTimestamp()
+    });
+  });
+  return { dealerId, accepted: true };
+});
+
+/** Returns the signed-in user's dealership memberships, including legacy member docs keyed by UID. */
+export const listMyDealers = onCall(async (request) => {
+  const user = requireUser(request);
+  const byDealerId = new Map<string, { dealerId: string; name: string; role: Role }>();
+
+  // Current membership records include uid and active fields, so use the indexed collection-group query first.
+  try {
+    const memberships = await db.collectionGroup("members").where("uid", "==", user.uid).get();
+    for (const member of memberships.docs) {
+      const data = member.data();
+      const dealerRef = member.ref.parent.parent;
+      const role = clean(data.role, 20) as Role;
+      if (!dealerRef || data.active !== true || !validRoles.includes(role)) continue;
+      const dealer = await dealerRef.get();
+      if (!dealer.exists || dealer.data()?.status !== "active") continue;
+      byDealerId.set(dealer.id, { dealerId: dealer.id, name: clean(dealer.data()?.name, 100), role });
+    }
+  } catch (error) {
+    // A missing collection-group index must not make existing dealers appear to be new accounts.
+    console.warn("Indexed dealership membership lookup failed; using UID document fallback.", error);
+  }
+
+  // Older accounts may have /dealers/{dealerId}/members/{uid} documents without a uid field.
+  if (byDealerId.size === 0) {
+    const dealers = await db.collection("dealers").get();
+    const legacyMemberships = await Promise.all(dealers.docs.map(async (dealer) => {
+      const member = await dealer.ref.collection("members").doc(user.uid).get();
+      if (!member.exists) return null;
+      const data = member.data() ?? {};
+      const role = clean(data.role, 20) as Role;
+      if (data.active === false || !validRoles.includes(role)) return null;
+      if (dealer.data().status && dealer.data().status !== "active") return null;
+      // Normalize a valid legacy UID-keyed membership so Firestore rules recognize it.
+      if (data.uid !== user.uid || data.active !== true) {
+        await member.ref.set({ uid: user.uid, active: true }, { merge: true });
+      }
+      return { dealerId: dealer.id, name: clean(dealer.data().name, 100), role };
+    }));
+    for (const membership of legacyMemberships) {
+      if (membership) byDealerId.set(membership.dealerId, membership);
+    }
+  }
+
+  return { dealerships: [...byDealerId.values()] };
+});
+
+
+const VIN_PATTERN = /^[A-HJ-NPR-Z0-9]{17}$/;
+const VIN_WEIGHTS = [8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+const VIN_VALUES: Record<string, number> = {
+  A: 1, B: 2, C: 3, D: 4, E: 5, F: 6, G: 7, H: 8,
+  J: 1, K: 2, L: 3, M: 4, N: 5, P: 7, R: 9,
+  S: 2, T: 3, U: 4, V: 5, W: 6, X: 7, Y: 8, Z: 9,
+  "0": 0, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9
+};
+function hasValidVinCheckDigit(vin: string) {
+  const total = [...vin].reduce((sum, char, index) => sum + (VIN_VALUES[char] ?? 0) * VIN_WEIGHTS[index], 0);
+  const remainder = total % 11;
+  return vin[8] === (remainder === 10 ? "X" : String(remainder));
+}
+
+/** Decode VIN specifications through NHTSA vPIC; values are suggestions until reviewed by the dealer. */
+export const decodeVehicleVin = onCall({ timeoutSeconds: 30 }, async (request) => {
+  requireUser(request);
+  const vin = clean(request.data?.vin, 17).toUpperCase();
+  if (!VIN_PATTERN.test(vin)) {
+    throw new HttpsError("invalid-argument", "Enter a valid 17-character VIN. I, O, and Q are not used.");
+  }
+  const response = await fetch(`https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValuesExtended/${encodeURIComponent(vin)}?format=json`);
+  if (!response.ok) throw new HttpsError("unavailable", "The vehicle data service is temporarily unavailable. You can still enter the vehicle manually.");
+  const body = await response.json() as { Results?: Record<string, string>[] };
+  const result = body.Results?.[0];
+  if (!result || result.ErrorCode === "1" || !result.Make || !result.Model || !result.ModelYear) {
+    throw new HttpsError("not-found", "The VIN could not be decoded into reliable vehicle details. Check the VIN or enter the details manually.");
+  }
+  return {
+    vin,
+    checkDigitValid: hasValidVinCheckDigit(vin),
+    source: "NHTSA vPIC",
+    decodedAt: new Date().toISOString(),
+    year: result.ModelYear || "",
+    make: result.Make || "",
+    model: result.Model || "",
+    trim: result.Trim || result.Series || "",
+    bodyStyle: result.BodyClass || "",
+    engine: [result.DisplacementL ? `${result.DisplacementL}L` : "", result.EngineCylinders ? `${result.EngineCylinders}-cylinder` : "", result.EngineModel || ""].filter(Boolean).join(" "),
+    transmission: result.TransmissionStyle || "",
+    drivetrain: result.DriveType || "",
+    fuelType: result.FuelTypePrimary || "",
+    vehicleType: result.VehicleType || "",
+    fields: {
+      year: Boolean(result.ModelYear), make: Boolean(result.Make), model: Boolean(result.Model),
+      trim: Boolean(result.Trim || result.Series), bodyStyle: Boolean(result.BodyClass),
+      engine: Boolean(result.DisplacementL || result.EngineCylinders || result.EngineModel),
+      transmission: Boolean(result.TransmissionStyle), drivetrain: Boolean(result.DriveType),
+      fuelType: Boolean(result.FuelTypePrimary)
+    }
+  };
+});
+
+/** Saves inventory data with a server-side duplicate-VIN check to prevent simultaneous duplicate entries. */
+export const saveInventoryVehicle = onCall(async (request) => {
+  const user = requireUser(request);
+  const dealerId = clean(request.data?.dealerId, 128);
+  const vehicleId = clean(request.data?.vehicleId, 128);
+  const data = request.data?.vehicle as Record<string, unknown> | undefined;
+  if (!dealerId || !data) throw new HttpsError("invalid-argument", "Dealership and vehicle details are required.");
+  const member = await db.doc(`dealers/${dealerId}/members/${user.uid}`).get();
+  if (!member.exists || member.data()?.active !== true || !["owner", "admin", "inventory"].includes(String(member.data()?.role))) {
+    throw new HttpsError("permission-denied", "You do not have permission to manage this dealership's inventory.");
+  }
+  const vin = clean(data.vin, 17).toUpperCase();
+  if (vin && !VIN_PATTERN.test(vin)) throw new HttpsError("invalid-argument", "VIN must contain 17 valid characters.");
+  const payload = {
+    vin, year: Number(data.year), make: clean(data.make, 40), model: clean(data.model, 60),
+    trim: clean(data.trim, 60), mileage: Number(data.mileage), price: Number(data.price),
+    status: ["available", "pending", "sold"].includes(String(data.status)) ? data.status : "available",
+    color: clean(data.color, 40), description: clean(data.description, 1200),
+    bodyStyle: clean(data.bodyStyle, 80), engine: clean(data.engine, 100),
+    transmission: clean(data.transmission, 80), drivetrain: clean(data.drivetrain, 60),
+    fuelType: clean(data.fuelType, 60), vinSource: clean(data.vinSource, 40),
+    vinCheckDigitValid: data.vinCheckDigitValid === true,
+    decodedFields: Array.isArray(data.decodedFields) ? data.decodedFields.filter((field): field is string => typeof field === "string").slice(0, 20) : [],
+    updatedAt: FieldValue.serverTimestamp()
+  };
+  if (!payload.make || !payload.model || !Number.isInteger(payload.year) || payload.year < 1900 || payload.year > 2100 ||
+      !Number.isFinite(payload.mileage) || payload.mileage < 0 || !Number.isFinite(payload.price) || payload.price < 0) {
+    throw new HttpsError("invalid-argument", "Year, make, model, mileage, and price must be valid.");
+  }
+  const inventory = db.collection(`dealers/${dealerId}/inventory`);
+  const target = vehicleId ? inventory.doc(vehicleId) : inventory.doc();
+  await db.runTransaction(async (tx) => {
+    const duplicateQuery = vin ? inventory.where("vin", "==", vin) : null;
+    const [existing, duplicates] = await Promise.all([
+      tx.get(target),
+      duplicateQuery ? tx.get(duplicateQuery) : Promise.resolve(null)
+    ]);
+    if (vehicleId && !existing.exists) throw new HttpsError("not-found", "This inventory record no longer exists.");
+    if (duplicates?.docs.some((item) => item.id !== target.id)) {
+      throw new HttpsError("already-exists", "This VIN is already listed in this dealership's inventory.");
+    }
+    const record = vehicleId
+      ? { ...payload }
+      : { ...payload, createdAt: FieldValue.serverTimestamp(), createdBy: user.uid };
+    tx.set(target, record, { merge: Boolean(vehicleId) });
+  });
+  return { vehicleId: target.id, saved: true };
+});
+
+
+/** Creates or rotates a private, dealer-specific Meta catalog feed URL. The raw token is returned once. */
+export const createMetaInventoryFeed = onCall(async (request) => {
+  const user = requireUser(request);
+  const dealerId = clean(request.data?.dealerId, 128);
+  if (!dealerId) throw new HttpsError("invalid-argument", "A dealership is required.");
+  await requireManager(dealerId, user.uid);
+  const token = randomBytes(32).toString("base64url");
+  await db.doc(`dealers/${dealerId}`).update({
+    metaFeedTokenHash: hashToken(token),
+    metaFeedUpdatedAt: FieldValue.serverTimestamp()
+  });
+  const url = `https://us-central1-savvy-ds-49b12.cloudfunctions.net/metaInventoryFeed?dealerId=${encodeURIComponent(dealerId)}&token=${encodeURIComponent(token)}`;
+  return { url, rotated: true };
+});
+
+function xmlEscape(value: unknown): string {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"
+  })[char] ?? char);
+}
+function xmlTag(name: string, value: unknown): string {
+  const text = String(value ?? "").trim();
+  return text ? `<${name}>${xmlEscape(text)}</${name}>` : "";
+}
+function metaFuel(value: unknown): string {
+  const fuel = String(value ?? "").toLowerCase();
+  if (fuel.includes("electric")) return "ELECTRIC";
+  if (fuel.includes("diesel")) return "DIESEL";
+  if (fuel.includes("hybrid")) return "HYBRID";
+  if (fuel.includes("flex")) return "FLEX";
+  if (fuel.includes("gas") || fuel.includes("petrol")) return "GASOLINE";
+  return "";
+}
+function metaBodyStyle(value: unknown): string {
+  const body = String(value ?? "").toLowerCase();
+  if (body.includes("sedan")) return "SEDAN";
+  if (body.includes("suv") || body.includes("sport utility")) return "SUV";
+  if (body.includes("pickup") || body.includes("truck")) return "PICKUP";
+  if (body.includes("coupe")) return "COUPE";
+  if (body.includes("convertible")) return "CONVERTIBLE";
+  if (body.includes("hatchback")) return "HATCHBACK";
+  if (body.includes("wagon")) return "WAGON";
+  if (body.includes("van") || body.includes("minivan")) return "MINIVAN";
+  return "";
+}
+function metaDrivetrain(value: unknown): string {
+  const drive = String(value ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (drive.includes("4wd") || drive.includes("fourwheel")) return "4X4";
+  if (drive.includes("awd") || drive.includes("allwheel")) return "ALL";
+  if (drive.includes("rwd") || drive.includes("rearwheel")) return "REAR";
+  if (drive.includes("fwd") || drive.includes("frontwheel")) return "FRONT";
+  return "";
+}
+
+/** Public endpoint for Meta to fetch only the inventory belonging to one authorized dealership. */
+export const metaInventoryFeed = onRequest({ cors: false, maxInstances: 10 }, async (req, res) => {
+  res.set("Content-Type", "application/xml; charset=utf-8");
+  res.set("Cache-Control", "public, max-age=300");
+  const dealerId = clean(req.query.dealerId, 128);
+  const token = clean(req.query.token, 128);
+  if (!dealerId || token.length < 32) {
+    res.status(403).send('<?xml version="1.0" encoding="UTF-8"?><error>Forbidden</error>');
+    return;
+  }
+  try {
+    const dealerRef = db.doc(`dealers/${dealerId}`);
+    const dealerSnapshot = await dealerRef.get();
+    const dealer = dealerSnapshot.data();
+    if (!dealerSnapshot.exists || !dealer || dealer.status !== "active" ||
+        typeof dealer.metaFeedTokenHash !== "string" ||
+        hashToken(token) !== dealer.metaFeedTokenHash) {
+      res.status(403).send('<?xml version="1.0" encoding="UTF-8"?><error>Forbidden</error>');
+      return;
+    }
+    const [inventorySnapshot] = await Promise.all([
+      db.collection(`dealers/${dealerId}/inventory`).where("status", "==", "available").get()
+    ]);
+    const dealerName = clean(dealer.name, 100);
+    const dealerPhone = clean(dealer.phone, 40);
+    const dealerAddress = clean(dealer.address, 200);
+    const dealerWebsite = clean(dealer.websiteUrl, 500).replace(/\/$/, "");
+    const listings = inventorySnapshot.docs.flatMap((document) => {
+      const vehicle = document.data();
+      const listingUrl = clean(vehicle.publicUrl, 1000) ||
+        (dealerWebsite ? `${dealerWebsite}/inventory/${encodeURIComponent(document.id)}` : "");
+      // Meta requires a destination URL; do not publish a fabricated or non-existent listing page.
+      if (!listingUrl || !vehicle.make || !vehicle.model || !vehicle.year || !vehicle.price) return [];
+      const images = Array.isArray(vehicle.images) ? vehicle.images.filter((item): item is string =>
+        typeof item === "string" && /^https:\/\//i.test(item)).slice(0, 10) : [];
+      const title = [vehicle.year, vehicle.make, vehicle.model, vehicle.trim].filter(Boolean).join(" ");
+      const mileage = Number(vehicle.mileage);
+      const price = Number(vehicle.price);
+      const fields = [
+        xmlTag("vehicle_id", vehicle.stockNumber || document.id),
+        xmlTag("vin", vehicle.vin),
+        xmlTag("availability", "AVAILABLE"),
+        xmlTag("make", vehicle.make),
+        xmlTag("model", vehicle.model),
+        xmlTag("year", vehicle.year),
+        Number.isFinite(mileage) ? xmlTag("mileage", mileage) + "<mileage_unit>MI</mileage_unit>" : "",
+        Number.isFinite(price) ? xmlTag("price", price.toFixed(2) + " USD") : "",
+        xmlTag("state_of_vehicle", vehicle.isNew === true ? "NEW" : "USED"),
+        xmlTag("body_style", metaBodyStyle(vehicle.bodyStyle)),
+        xmlTag("title", title),
+        xmlTag("description", vehicle.description),
+        xmlTag("url", listingUrl),
+        images[0] ? xmlTag("image", images[0]) : "",
+        ...images.slice(1).map((image) => xmlTag("additional_image", image)),
+        xmlTag("exterior_color", vehicle.exteriorColor || vehicle.color),
+        xmlTag("interior_color", vehicle.interiorColor),
+        xmlTag("transmission", vehicle.transmission),
+        xmlTag("fuel_type", metaFuel(vehicle.fuelType)),
+        xmlTag("drivetrain", metaDrivetrain(vehicle.drivetrain)),
+        xmlTag("address", dealerAddress),
+        xmlTag("dealer_name", dealerName),
+        xmlTag("dealer_phone", dealerPhone)
+      ].filter(Boolean).join("");
+      return [`<listing>${fields}</listing>`];
+    });
+    const xml = `<?xml version="1.0" encoding="UTF-8"?><listings><title>${xmlEscape(dealerName)} Vehicle Inventory</title><link rel="self" href="https://us-central1-savvy-dealer-platform.cloudfunctions.net/metaInventoryFeed"/></listings>`;
+    const output = xml.replace("</listings>", `${listings.join("")}</listings>`);
+    res.status(200).send(output);
+  } catch (error) {
+    console.error("Meta inventory feed error", error);
+    res.status(500).send('<?xml version="1.0" encoding="UTF-8"?><error>Feed temporarily unavailable</error>');
+  }
+});

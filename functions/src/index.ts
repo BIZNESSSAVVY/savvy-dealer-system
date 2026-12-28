@@ -445,4 +445,4 @@ function mapDrivetrain(transmission?: string): string {
     return 'FWD';
 }
 
-export { createDealer, inviteDealerMember, acceptDealerInvite, listMyDealers, decodeVehicleVin, saveInventoryVehicle, createMetaInventoryFeed, metaInventoryFeed } from "./dealers";
+export { createDealer, inviteDealerMember, acceptDealerInvite, listMyDealers, decodeVehicleVin, saveInventoryVehicle, createMetaInventoryFeed, metaInventoryFeed, createR2VehicleUpload, getPublicInventory, getPublicVehicle } from "./dealers";

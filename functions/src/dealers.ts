@@ -429,14 +429,14 @@ export const sendContactNotifications = onRequest({ cors: true, maxInstances: 20
   const subject = clean(req.body?.subject, 160);
   const message = clean(req.body?.message, 3000);
   const preferredContact = clean(req.body?.preferredContact, 40).toLowerCase();
-  if (!dealerId || !name || (!email && !phone) || !message) {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) || !name || (!email && !phone) || !message) {
     res.status(400).json({ error: "Name, contact details, and a message are required." }); return;
   }
   try {
-    await enforceNotificationLimit(dealerId, req);
     const dealerSnapshot = await db.doc(`dealers/${dealerId}`).get();
     const dealer = dealerSnapshot.data();
     if (!dealerSnapshot.exists || dealer?.status !== "active") { res.status(404).json({ error: "Dealership not found." }); return; }
+    await enforceNotificationLimit(dealerId, req);
     const managerPhone = normalizePhone(dealer.managerPhone);
     const managerEmail = await getDealerManagerEmail(dealerId, dealer);
     const dealerName = clean(dealer.name, 100);
@@ -465,7 +465,7 @@ export const sendFinancingNotifications = onRequest({ cors: true, maxInstances: 
   const applicantPhone = normalizePhone(req.body?.mobilePhone);
   const applicantEmail = clean(req.body?.email, 254).toLowerCase();
   const textConsent = req.body?.textConsentAcknowledged === true;
-  if (!dealerId || req.body?.consentAcknowledged !== true) {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) || req.body?.consentAcknowledged !== true) {
     res.status(400).json({ error: "Dealership and applicant consent are required." }); return;
   }
   try {

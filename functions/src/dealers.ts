@@ -296,6 +296,71 @@ function awsEncode(value: string): string {
     `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
+
+const publicVehicleFields = [
+  "make", "model", "year", "price", "mileage", "engine", "transmission", "fuelType",
+  "exteriorColor", "interiorColor", "vin", "stockNumber", "condition", "isNew",
+  "isFeatured", "description", "images", "features", "options", "drivetrain", "mpg",
+  "bodyStyle", "trim", "publicUrl"
+] as const;
+function toPublicVehicle(data: FirebaseFirestore.DocumentData) {
+  const result: Record<string, unknown> = {};
+  for (const field of publicVehicleFields) {
+    const value = data[field];
+    if (value !== undefined && value !== null) result[field] = value;
+  }
+  result.images = Array.isArray(result.images)
+    ? result.images.filter((item): item is string => typeof item === "string" && /^https:\/\//i.test(item)).slice(0, 10)
+    : [];
+  result.features = Array.isArray(result.features) ? result.features.filter((item): item is string => typeof item === "string").slice(0, 50) : [];
+  result.options = Array.isArray(result.options) ? result.options.filter((item): item is string => typeof item === "string").slice(0, 50) : [];
+  return result;
+}
+
+/** Public read API exposes only display-safe fields, never internal dealership records. */
+export const getPublicInventory = onRequest({ cors: true, maxInstances: 20 }, async (req, res) => {
+  if (req.method !== "GET") { res.status(405).json({ error: "Method not allowed" }); return; }
+  const dealerId = clean(req.query.dealerId, 128);
+  if (!dealerId) { res.status(400).json({ error: "A dealership is required." }); return; }
+  try {
+    const dealer = await db.doc(`dealers/${dealerId}`).get();
+    if (!dealer.exists || dealer.data()?.status !== "active") { res.status(404).json({ error: "Dealership not found." }); return; }
+    const snapshot = await db.collection(`dealers/${dealerId}/inventory`).get();
+    const vehicles = snapshot.docs.flatMap((document) => {
+      const data = document.data();
+      if (data.status && data.status !== "available") return [];
+      return [{ id: document.id, ...toPublicVehicle(data) }];
+    });
+    res.set("Cache-Control", "public, max-age=60, s-maxage=60");
+    res.status(200).json({ vehicles });
+  } catch (error) {
+    console.error("Public inventory read failed:", error instanceof Error ? error.message : "Unknown error");
+    res.status(500).json({ error: "Unable to load inventory." });
+  }
+});
+
+export const getPublicVehicle = onRequest({ cors: true, maxInstances: 20 }, async (req, res) => {
+  if (req.method !== "GET") { res.status(405).json({ error: "Method not allowed" }); return; }
+  const dealerId = clean(req.query.dealerId, 128);
+  const vehicleId = clean(req.query.vehicleId, 128);
+  if (!dealerId || !vehicleId) { res.status(400).json({ error: "A dealership and vehicle are required." }); return; }
+  try {
+    const dealer = await db.doc(`dealers/${dealerId}`).get();
+    if (!dealer.exists || dealer.data()?.status !== "active") { res.status(404).json({ error: "Dealership not found." }); return; }
+    const vehicle = await db.doc(`dealers/${dealerId}/inventory/${vehicleId}`).get();
+    const data = vehicle.data();
+    if (!vehicle.exists || !data || (data.status && data.status !== "available")) {
+      res.status(404).json({ error: "Vehicle not found." });
+      return;
+    }
+    res.set("Cache-Control", "public, max-age=60, s-maxage=60");
+    res.status(200).json({ vehicle: { id: vehicle.id, ...toPublicVehicle(data) } });
+  } catch (error) {
+    console.error("Public vehicle read failed:", error instanceof Error ? error.message : "Unknown error");
+    res.status(500).json({ error: "Unable to load vehicle." });
+  }
+});
+
 /** Issues a short-lived, dealer-scoped R2 PUT URL after checking inventory permissions. */
 export const createR2VehicleUpload = onCall({ timeoutSeconds: 15 }, async (request) => {
   const user = requireUser(request);

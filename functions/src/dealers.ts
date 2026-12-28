@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { getApps, initializeApp } from "firebase-admin/app";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { HttpsError, onCall, onRequest } from "firebase-functions/v2/https";
@@ -283,6 +283,86 @@ export const saveInventoryVehicle = onCall(async (request) => {
   return { vehicleId: target.id, saved: true };
 });
 
+
+
+function hmac(key: Buffer | string, value: string): Buffer {
+  return createHmac("sha256", key).update(value, "utf8").digest();
+}
+function sha256(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+function awsEncode(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (char) =>
+    `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+/** Issues a short-lived, dealer-scoped R2 PUT URL after checking inventory permissions. */
+export const createR2VehicleUpload = onCall({ timeoutSeconds: 15 }, async (request) => {
+  const user = requireUser(request);
+  const dealerId = clean(request.data?.dealerId, 128);
+  const vehicleId = clean(request.data?.vehicleId, 128);
+  const contentType = clean(request.data?.contentType, 80).toLowerCase();
+  const fileSize = Number(request.data?.fileSize);
+  const allowedTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
+  if (!dealerId || !vehicleId || !allowedTypes.has(contentType) ||
+      !Number.isFinite(fileSize) || fileSize <= 0 || fileSize > 10 * 1024 * 1024) {
+    throw new HttpsError("invalid-argument", "A valid vehicle, supported image type, and image up to 10 MB are required.");
+  }
+  const member = await db.doc(`dealers/${dealerId}/members/${user.uid}`).get();
+  if (!member.exists || member.data()?.active !== true ||
+      !["owner", "admin", "inventory"].includes(String(member.data()?.role))) {
+    throw new HttpsError("permission-denied", "You do not have permission to upload images for this dealership.");
+  }
+
+  const accountId = process.env.R2_ACCOUNT_ID || "";
+  const bucket = process.env.R2_BUCKET_NAME || "";
+  const accessKeyId = process.env.R2_ACCESS_KEY_ID || "";
+  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY || "";
+  const publicBaseUrl = (process.env.R2_PUBLIC_BASE_URL || "").replace(/\/$/, "");
+  if (!accountId || !bucket || !accessKeyId || !secretAccessKey || !publicBaseUrl) {
+    throw new HttpsError("failed-precondition", "Cloudflare R2 storage is not configured on the server.");
+  }
+
+  const extensionByType: Record<string, string> = {
+    "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/avif": "avif"
+  };
+  const objectKey = `dealers/${dealerId}/vehicles/${vehicleId}/${randomUUID()}.${extensionByType[contentType]}`;
+  const host = `${accountId}.r2.cloudflarestorage.com`;
+  const region = "auto";
+  const service = "s3";
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const scope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const credential = `${accessKeyId}/${scope}`;
+  const canonicalUri = `/${awsEncode(bucket)}/${objectKey.split("/").map(awsEncode).join("/")}`;
+  const params: Array<[string, string]> = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    ["X-Amz-Credential", credential],
+    ["X-Amz-Date", amzDate],
+    ["X-Amz-Expires", "300"],
+    ["X-Amz-SignedHeaders", "host"]
+  ];
+  const canonicalQuery = params
+    .map(([key, value]) => [awsEncode(key), awsEncode(value)] as [string, string])
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("&");
+  const canonicalRequest = [
+    "PUT", canonicalUri, canonicalQuery, `host:${host}`, "", "host", "UNSIGNED-PAYLOAD"
+  ].join("\\n");
+  const stringToSign = [
+    "AWS4-HMAC-SHA256", amzDate, scope, sha256(canonicalRequest)
+  ].join("\\n");
+  const dateKey = hmac(`AWS4${secretAccessKey}`, dateStamp);
+  const regionKey = hmac(dateKey, region);
+  const serviceKey = hmac(regionKey, service);
+  const signingKey = hmac(serviceKey, "aws4_request");
+  const signature = createHmac("sha256", signingKey).update(stringToSign, "utf8").digest("hex");
+  const uploadUrl = `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+  const publicUrl = `${publicBaseUrl}/${objectKey.split("/").map(awsEncode).join("/")}`;
+  return { uploadUrl, publicUrl, objectKey, expiresIn: 300, contentType };
+});
 
 /** Creates or rotates a private, dealer-specific Meta catalog feed URL. The raw token is returned once. */
 export const createMetaInventoryFeed = onCall(async (request) => {

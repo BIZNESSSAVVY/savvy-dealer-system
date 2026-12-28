@@ -4,16 +4,18 @@
 
 The site builds with `npm run build` and publishes `dist/`. The redirects in `netlify.toml` route the two notification endpoints to Netlify Functions and route browser paths to the React application.
 
-Configure these Netlify environment variables before enabling notifications:
+No provider credentials are required by the static Netlify build. Customer and manager notifications run through Firebase Functions so each request is routed to the correct dealership.
+
+Set these Firebase Functions environment variables before enabling notifications:
 
 - `TELNYX_API_KEY`
 - `TELNYX_FROM_NUMBER` (E.164 format)
-- `NOTIFICATION_PHONE` (E.164 format)
-- `NOTIFICATION_EMAIL` (optional)
-- `RESEND_API_KEY` (required when notification email is enabled)
-- `RESEND_FROM_EMAIL` (must be an authorized Resend sender)
+- `RESEND_API_KEY`
+- `RESEND_FROM_EMAIL` (an authorized Resend sender)
+- `APP_BASE_URL` (the deployed Netlify application URL)
+- R2 variables listed below
 
-Do not put provider credentials in `VITE_*` variables; Vite variables are shipped to browsers.
+The dealership's manager phone and owner email are saved with its registration. Contact and financing notifications are routed to those dealership-specific destinations. Financing SMS/email alerts intentionally contain no sensitive applicant identity or financial details. Customer SMS is sent only when the customer explicitly selects text or checks the financing text-consent box.
 
 ## Cloudflare R2
 

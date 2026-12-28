@@ -6,6 +6,16 @@
   NODE_VERSION = "22"
 
 [[redirects]]
+  from = "/api/send-contact"
+  to = "/.netlify/functions/send-contact"
+  status = 200
+
+[[redirects]]
+  from = "/api/send-financing"
+  to = "/.netlify/functions/send-financing"
+  status = 200
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200

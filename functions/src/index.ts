@@ -2,7 +2,7 @@ import { onRequest } from 'firebase-functions/v2/https';
 import * as admin from 'firebase-admin';
 import axios from 'axios';
 
-admin.initializeApp();
+if (admin.apps.length === 0) admin.initializeApp();
 
 interface Vehicle {
     id: string;
@@ -71,8 +71,8 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
             return;
         }
 
-        if (!TELNYX_API_KEY || !TELNYX_FROM_NUMBER) {
-            console.error('Missing Telnyx credentials');
+        if (!TELNYX_API_KEY) {
+            console.error('Missing Telnyx API key');
             res.status(500).json({ success: false, message: 'SMS service not configured' });
             return;
         }
@@ -95,10 +95,15 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
         }
         const dealerData = dealerSnapshot.data() || {};
         const dealerName = String(dealerData.name || DEALERSHIP_NAME);
+        const senderNumber = String(dealerData.telnyxFromNumber || TELNYX_FROM_NUMBER);
+        if (!senderNumber) {
+            res.status(500).json({ success: false, message: 'Telnyx sending number is not configured for this dealership' });
+            return;
+        }
         const message = `Hi ${customerName}, thank you for your recent purchase of the ${vehicleYear} ${vehicleMake} ${vehicleModel} from ${dealerName}. We value your feedback: ${feedbackLink}`;
 
         console.log(`Sending review link to ${customerPhone}`);
-        const smsSent = await sendTelnyxSMS(customerPhone, message, String(dealerData.telnyxFromNumber || TELNYX_FROM_NUMBER));
+        const smsSent = await sendTelnyxSMS(customerPhone, message, senderNumber);
 
         if (smsSent) {
             // Update sold vehicle record
@@ -211,8 +216,8 @@ export const sendManagerAlert = onRequest({ cors: true }, async (req, res) => {
         const requestBody = req.body as ManagerAlertRequest;
         const { dealerId, customerName, customerPhone, vehicle, feedback } = requestBody;
 
-        if (!TELNYX_API_KEY || !TELNYX_FROM_NUMBER) {
-            res.status(500).send('Telnyx credentials not configured');
+        if (!dealerId || !TELNYX_API_KEY) {
+            res.status(500).send('Dealer ID or Telnyx API key missing');
             return;
         }
 
@@ -223,10 +228,15 @@ export const sendManagerAlert = onRequest({ cors: true }, async (req, res) => {
         }
         const dealerData = dealerSnapshot.data() || {};
         const managerPhone = String(dealerData.managerPhone || TELNYX_MANAGER_PHONE);
+        const senderNumber = String(dealerData.telnyxFromNumber || TELNYX_FROM_NUMBER);
+        if (!senderNumber) {
+            res.status(500).json({ success: false, message: 'Telnyx sending number is not configured for this dealership' });
+            return;
+        }
         const managerMessage = `NEGATIVE FEEDBACK ALERT: ${customerName} (${customerPhone}) for ${vehicle}. Feedback: "${feedback.substring(0, 150)}..."`;
 
         console.log(`Sending manager alert: ${managerMessage}`);
-        const smsSent = await sendTelnyxSMS(managerPhone, managerMessage, String(dealerData.telnyxFromNumber || TELNYX_FROM_NUMBER));
+        const smsSent = await sendTelnyxSMS(managerPhone, managerMessage, senderNumber);
 
         if (smsSent) {
             const alertsRef = admin.firestore().collection(`dealers/${dealerId}/manager_alerts`);

@@ -289,7 +289,7 @@ export const InventoryDashboard: React.FC = () => {
     const [customerPhone, setCustomerPhone] = useState('');
 
     const [requestFeedback, setRequestFeedback] = useState(true);
-    const { currentDealer } = useDealer();
+    const { dealerships, currentDealer, setCurrentDealer } = useDealer();
 
     const { toast } = useToast();
 
@@ -1757,15 +1757,36 @@ export const InventoryDashboard: React.FC = () => {
                 </TabsList>
 
                 <TabsContent value="inventory">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                 <div>
                     <h1 className="text-4xl font-bold tracking-tight flex items-center gap-3">
                         <Car className="w-8 h-8" /> Inventory Management
                     </h1>
                     <p className="text-muted-foreground mt-2">
-                        Scan VIN barcode or enter manually. Each vehicle gets a unique stock number.
+                        {currentDealer ? `Managing ${currentDealer.name}. Scan VIN barcode or enter manually.` : "Select a dealership to manage inventory."}
                     </p>
                 </div>
+                {dealerships.length > 1 && (
+                    <div className="w-full md:w-72">
+                        <label className="text-sm font-medium mb-2 block" htmlFor="active-dealership">Active dealership</label>
+                        <Select
+                            value={currentDealer?.dealerId || ""}
+                            onValueChange={(value) => {
+                                const selected = dealerships.find((dealer) => dealer.dealerId === value);
+                                if (selected) setCurrentDealer(selected);
+                            }}
+                        >
+                            <SelectTrigger id="active-dealership">
+                                <SelectValue placeholder="Select dealership" />
+                            </SelectTrigger>
+                            <SelectContent>
+                                {dealerships.map((dealer) => (
+                                    <SelectItem key={dealer.dealerId} value={dealer.dealerId}>{dealer.name}</SelectItem>
+                                ))}
+                            </SelectContent>
+                        </Select>
+                    </div>
+                )}
             </div>
 
             {/* ADD NEW VEHICLE */}

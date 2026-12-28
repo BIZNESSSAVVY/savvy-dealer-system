@@ -5,11 +5,10 @@ import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
-import { v4 as uuidv4 } from 'uuid';
 
 
 // FIREBASE IMPORTS
-import { db, functions } from '@/firebaseConfig';
+import { auth, db, functions } from '@/firebaseConfig';
 import { useDealer } from '@/contexts/DealerContext';
 import { collection, doc, getDocs, deleteDoc, updateDoc, setDoc, query, where, orderBy, limit, addDoc } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';

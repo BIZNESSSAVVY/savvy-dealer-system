@@ -86,7 +86,6 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
 
         // Generate unique feedback token
         const feedbackToken = `${soldVehicleId}_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-        const feedbackLink = `${String(dealerData.websiteUrl || FEEDBACK_BASE_URL).replace(/\\/$/, '')}/feedback?dealerId=${encodeURIComponent(dealerId)}&token=${feedbackToken}`;
 
         const dealerSnapshot = await admin.firestore().doc(`dealers/${dealerId}`).get();
         if (!dealerSnapshot.exists || dealerSnapshot.data()?.status !== 'active') {
@@ -95,6 +94,8 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
         }
         const dealerData = dealerSnapshot.data() || {};
         const dealerName = String(dealerData.name || DEALERSHIP_NAME);
+        const feedbackPageUrl = dealerData.websiteUrl ? `${String(dealerData.websiteUrl).replace(/\\/$/, '')}/feedback` : FEEDBACK_BASE_URL;
+        const feedbackLink = `${feedbackPageUrl}?dealerId=${encodeURIComponent(dealerId)}&token=${feedbackToken}`;
         const senderNumber = String(dealerData.telnyxFromNumber || TELNYX_FROM_NUMBER);
         if (!senderNumber) {
             res.status(500).json({ success: false, message: 'Telnyx sending number is not configured for this dealership' });

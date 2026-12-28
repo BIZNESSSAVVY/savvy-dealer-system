@@ -469,10 +469,10 @@ export const sendFinancingNotifications = onRequest({ cors: true, maxInstances: 
     res.status(400).json({ error: "Dealership and applicant consent are required." }); return;
   }
   try {
-    await enforceNotificationLimit(dealerId, req);
     const dealerSnapshot = await db.doc(`dealers/${dealerId}`).get();
     const dealer = dealerSnapshot.data();
     if (!dealerSnapshot.exists || dealer?.status !== "active") { res.status(404).json({ error: "Dealership not found." }); return; }
+    await enforceNotificationLimit(dealerId, req);
     const managerPhone = normalizePhone(dealer.managerPhone);
     const managerEmail = clean(dealer.managerEmail || dealer.ownerEmail, 254).toLowerCase();
     const dealerName = clean(dealer.name, 100);

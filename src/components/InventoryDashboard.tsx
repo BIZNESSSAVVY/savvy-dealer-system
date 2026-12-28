@@ -9,10 +9,10 @@ import { v4 as uuidv4 } from 'uuid';
 
 
 // FIREBASE IMPORTS
-import { auth, db, storage } from '@/firebaseConfig';
+import { db, functions } from '@/firebaseConfig';
 import { useDealer } from '@/contexts/DealerContext';
 import { collection, doc, getDocs, deleteDoc, updateDoc, setDoc, query, where, orderBy, limit, addDoc } from 'firebase/firestore';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { httpsCallable } from 'firebase/functions';
 
 // Shadcn/UI Imports
 import { Card, CardHeader, CardTitle, CardContent, CardDescription } from '@/components/ui/card';
@@ -901,14 +901,21 @@ export const InventoryDashboard: React.FC = () => {
     // ====================================================================
     
     const uploadImages = async (files: File[], vehicleId: string, dealerId: string): Promise<string[]> => {
-        const uploadPromises = files.map(async (file) => {
-            const fileExtension = file.name.split('.').pop() || 'jpg';
-            const fileName = `${vehicleId}/${uuidv4()}.${fileExtension}`;
-            const storageRef = ref(storage, `dealers/${dealerId}/vehicles/${fileName}`);
-            await uploadBytes(storageRef, file);
-            return getDownloadURL(storageRef);
-        });
-        return Promise.all(uploadPromises);
+        const createUpload = httpsCallable<
+            { dealerId: string; vehicleId: string; contentType: string; fileSize: number },
+            { uploadUrl: string; publicUrl: string }
+        >(functions, "createR2VehicleUpload");
+        return Promise.all(files.map(async (file) => {
+            const contentType = file.type.toLowerCase();
+            const grant = await createUpload({ dealerId, vehicleId, contentType, fileSize: file.size });
+            const response = await fetch(grant.data.uploadUrl, {
+                method: "PUT",
+                headers: { "Content-Type": contentType },
+                body: file
+            });
+            if (!response.ok) throw new Error("Vehicle image upload failed. Check the R2 bucket CORS configuration.");
+            return grant.data.publicUrl;
+        }));
     };
 
     // ====================================================================

@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { collection, addDoc, serverTimestamp } from "firebase/firestore";
 import { db } from "../firebaseConfig";
+import { PUBLIC_DEALER_ID } from "@/lib/dealerConfig";
 
 const Contact = () => {
   const [formData, setFormData] = useState({
@@ -28,8 +29,9 @@ const Contact = () => {
     setSubmitStatus({ type: "", message: "" });
 
     try {
-      // Save to Firestore first
-      const docRef = await addDoc(collection(db, "contact_submissions"), {
+      // Save to the active dealership workspace first
+      if (!PUBLIC_DEALER_ID) throw new Error("This dealership website has not been configured yet.");
+      const docRef = await addDoc(collection(db, "dealers", PUBLIC_DEALER_ID, "contact_submissions"), {
         name: formData.name,
         email: formData.email,
         phone: formData.phone,
@@ -49,7 +51,7 @@ const Contact = () => {
           headers: { 
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify(formData)
+          body: JSON.stringify({ ...formData, dealerId: PUBLIC_DEALER_ID })
         });
 
         const data = await response.json();

@@ -19,6 +19,7 @@ export default function DealerRegister() {
   const [password, setPassword] = useState("");
   const [managerPhone, setManagerPhone] = useState("");
   const [websiteUrl, setWebsiteUrl] = useState("");
+  const [googleReviewUrl, setGoogleReviewUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const { refreshDealerships } = useDealer();
   const { currentUser } = useAuth();
@@ -40,7 +41,7 @@ export default function DealerRegister() {
         await updateProfile(currentUser, { displayName: ownerName.trim() });
       }
       const createDealer = httpsCallable(functions, "createDealer");
-      await createDealer({ name: dealerName.trim(), managerPhone: managerPhone.trim(), websiteUrl: websiteUrl.trim() });
+      await createDealer({ name: dealerName.trim(), managerPhone: managerPhone.trim(), websiteUrl: websiteUrl.trim(), googleReviewUrl: googleReviewUrl.trim() });
       await refreshDealerships();
       toast({ title: "Dealership registered", description: "Your dealership workspace is ready." });
       navigate("/admin/inventory", { replace: true });
@@ -64,6 +65,7 @@ export default function DealerRegister() {
           <div className="space-y-2"><Label htmlFor="ownerName">Your name</Label><Input id="ownerName" value={ownerName} onChange={(e) => setOwnerName(e.target.value)} required /></div>
           <div className="space-y-2"><Label htmlFor="managerPhone">Dealership contact phone</Label><Input id="managerPhone" type="tel" value={managerPhone} onChange={(e) => setManagerPhone(e.target.value)} placeholder="+1 302 555 0100" required /></div>
           <div className="space-y-2"><Label htmlFor="websiteUrl">Dealership website</Label><Input id="websiteUrl" type="url" value={websiteUrl} onChange={(e) => setWebsiteUrl(e.target.value)} placeholder="https://yourdealership.com" /></div>
+          <div className="space-y-2"><Label htmlFor="googleReviewUrl">Google review link (optional)</Label><Input id="googleReviewUrl" type="url" value={googleReviewUrl} onChange={(e) => setGoogleReviewUrl(e.target.value)} placeholder="https://g.page/r/your-review-link" /></div>
           {!currentUser && <>
             <div className="space-y-2"><Label htmlFor="email">Email</Label><Input id="email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required /></div>
             <div className="space-y-2"><Label htmlFor="password">Password</Label><Input id="password" type="password" autoComplete="new-password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required /></div>

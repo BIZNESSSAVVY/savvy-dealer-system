@@ -94,7 +94,7 @@ export const sendReviewLink = onRequest({ cors: true }, async (req, res) => {
         }
         const dealerData = dealerSnapshot.data() || {};
         const dealerName = String(dealerData.name || DEALERSHIP_NAME);
-        const feedbackPageUrl = dealerData.websiteUrl ? `${String(dealerData.websiteUrl).replace(/\\/$/, '')}/feedback` : FEEDBACK_BASE_URL;
+        const feedbackPageUrl = dealerData.websiteUrl ? `${String(dealerData.websiteUrl).replace(/\\/+$/, '')}/feedback` : FEEDBACK_BASE_URL;
         const feedbackLink = `${feedbackPageUrl}?dealerId=${encodeURIComponent(dealerId)}&token=${feedbackToken}`;
         const senderNumber = String(dealerData.telnyxFromNumber || TELNYX_FROM_NUMBER);
         if (!senderNumber) {
@@ -273,13 +273,13 @@ async function sendTelnyxSMS(toNumber: string, message: string, fromNumber = TEL
             return false;
         }
 
-        const digits = toNumber.replace(/\\D/g, '');
+        const digits = toNumber.replace(/\D/g, '');
         if (digits.length < 10 || digits.length > 15) {
             console.error(`Invalid phone number: ${toNumber}`);
             return false;
         }
         const formattedTo = toNumber.startsWith('+') ? toNumber : (digits.startsWith('1') ? `+${digits}` : `+1${digits}`);
-        const formattedFrom = fromNumber.startsWith('+') ? fromNumber : `+${fromNumber.replace(/\\D/g, '')}`;
+        const formattedFrom = fromNumber.startsWith('+') ? fromNumber : `+${fromNumber.replace(/\D/g, '')}`;
 
         const response = await axios.post<TelnyxResponse>(
             TELNYX_URL,

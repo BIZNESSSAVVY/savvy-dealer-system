@@ -33,12 +33,19 @@ async function requireManager(dealerId: string, uid: string) {
 export const createDealer = onCall(async (request) => {
   const user = requireUser(request);
   const name = clean(request.data?.name, 100);
-  if (name.length < 2) throw new HttpsError("invalid-argument", "Enter a dealership name.");
+  const managerPhone = clean(request.data?.managerPhone, 30);
+  const telnyxFromNumber = clean(request.data?.telnyxFromNumber, 30);
+  const websiteUrl = clean(request.data?.websiteUrl, 500);
+  if (name.length < 2 || !managerPhone) throw new HttpsError("invalid-argument", "Dealership name and contact phone are required.");
 
   const dealerRef = db.collection("dealers").doc();
   const batch = db.batch();
   batch.create(dealerRef, {
     name,
+    phone: managerPhone,
+    managerPhone,
+    telnyxFromNumber,
+    websiteUrl,
     createdBy: user.uid,
     createdAt: FieldValue.serverTimestamp(),
     status: "active"

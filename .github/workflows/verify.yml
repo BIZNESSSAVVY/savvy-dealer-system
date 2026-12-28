@@ -2,7 +2,7 @@ name: Verify Savvy Dealer System
 on:
   push:
     branches:
-      - rebuild/cece-multidealer-telnyx
+      - feature/savvy-dealer-multitenant
   pull_request:
     branches:
       - main

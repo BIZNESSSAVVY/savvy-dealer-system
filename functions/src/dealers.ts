@@ -303,7 +303,7 @@ const publicVehicleFields = [
   "isFeatured", "description", "images", "features", "options", "drivetrain", "mpg",
   "bodyStyle", "trim", "publicUrl"
 ] as const;
-function toPublicVehicle(data: FirebaseFirestore.DocumentData) {
+function toPublicVehicle(data: Record<string, unknown>) {
   const result: Record<string, unknown> = {};
   for (const field of publicVehicleFields) {
     const value = data[field];

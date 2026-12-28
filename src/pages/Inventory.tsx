@@ -9,11 +9,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Card, CardContent } from "@/components/ui/card";
 import VehicleCard from "@/components/VehicleCard";
 import { Vehicle } from "@/types/vehicle";
-import { db } from "@/firebaseConfig";
 import { PUBLIC_DEALER_ID } from "@/lib/dealerConfig";
-import { collection, onSnapshot, query, orderBy, CollectionReference } from "firebase/firestore";
-
-type VehicleData = Omit<Vehicle, 'id'>;
+import { listPublicVehicles } from "@/lib/publicInventory";
 
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; error: string | null }> {
@@ -56,40 +53,35 @@ const Inventory = () => {
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
 
   useEffect(() => {
+    let active = true;
     setLoading(true);
     setError(null);
-    if (!PUBLIC_DEALER_ID) { setError("This dealership website has not been configured yet."); setLoading(false); return; }
-    const vehiclesCollectionRef = collection(db, "dealers", PUBLIC_DEALER_ID, "inventory") as CollectionReference<VehicleData>;
-    const q = query(vehiclesCollectionRef, orderBy("year", "desc"));
-
-    const unsubscribe = onSnapshot(q, 
-      (snapshot) => {
-        const vehicleList: Vehicle[] = snapshot.docs.map(doc => {
-          const data = doc.data() as VehicleData;
-          return {
-            id: doc.id,
-            ...data,
-            images: data.images || [],
-            stockNumber: data.stockNumber || undefined,
-            description: data.description || '',
-            bodyStyle: data.bodyStyle || 'Sedan',
-            condition: data.condition || 'Used',
-            features: data.features || [],
-            options: data.options || [],
-          } as Vehicle;
-        });
-        
-        setVehicles(vehicleList);
-        setLoading(false);
-      }, 
-      (err) => {
-        console.error("Firestore fetch error:", err);
-        setError("Failed to load vehicle inventory. Check network and Firestore rules.");
-        setLoading(false);
-      }
-    );
-
-    return () => unsubscribe();
+    if (!PUBLIC_DEALER_ID) {
+      setError("This dealership website has not been configured yet.");
+      setLoading(false);
+      return () => { active = false; };
+    }
+    listPublicVehicles(PUBLIC_DEALER_ID).then((records) => {
+      if (!active) return;
+      const vehicleList: Vehicle[] = records.map((data) => ({
+        ...data,
+        images: data.images || [],
+        stockNumber: data.stockNumber || undefined,
+        description: data.description || "",
+        bodyStyle: data.bodyStyle || "Sedan",
+        condition: data.condition || "Used",
+        features: data.features || [],
+        options: data.options || [],
+      } as Vehicle));
+      setVehicles(vehicleList);
+      setLoading(false);
+    }).catch((err) => {
+      console.error("Public inventory fetch failed:", err);
+      if (!active) return;
+      setError("Failed to load vehicle inventory. Please try again.");
+      setLoading(false);
+    });
+    return () => { active = false; };
   }, []);
 
   const makes = Array.from(new Set(vehicles.map((v) => v.make))).sort();

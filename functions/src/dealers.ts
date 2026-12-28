@@ -381,16 +381,13 @@ function escapeEmailHtml(value: unknown): string {
 async function enforceNotificationLimit(dealerId: string, request: { ip?: string }) {
   const ip = request.ip || "unknown";
   const bucket = Math.floor(Date.now() / (15 * 60 * 1000));
-  const ref = db.doc(`dealers/${dealerId}/notification_rate_limits/${hashToken(ip)}_${bucket}`);
+  const ref = db.doc(`dealers/${dealerId}/notification_rate_limits/${hashToken(ip)}`);
   await db.runTransaction(async (transaction) => {
     const current = await transaction.get(ref);
-    const count = Number(current.data()?.count || 0);
+    const currentBucket = Number(current.data()?.bucket || -1);
+    const count = currentBucket === bucket ? Number(current.data()?.count || 0) : 0;
     if (count >= 8) throw new HttpsError("resource-exhausted", "Too many notification attempts. Please try again later.");
-    transaction.set(ref, {
-      count: count + 1,
-      expiresAt: new Date((bucket + 2) * 15 * 60 * 1000),
-      updatedAt: FieldValue.serverTimestamp()
-    }, { merge: true });
+    transaction.set(ref, { bucket, count: count + 1, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   });
 }
 async function getDealerManagerEmail(dealerId: string, dealer: Record<string, unknown>): Promise<string> {

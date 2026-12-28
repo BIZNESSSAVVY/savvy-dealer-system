@@ -3,6 +3,7 @@ const FUNCTIONS_BASE_URL = "https://us-central1-savvy-ds-49b12.cloudfunctions.ne
 export interface FeedbackDetails {
   saleId: string;
   dealerName: string;
+  googleReviewUrl: string;
   vehicle: string;
 }
 

@@ -236,4 +236,4 @@ async function sendTelnyxSMS(toNumber: string, message: string, fromNumber = TEL
     }
 }
 
-export { createDealer, inviteDealerMember, acceptDealerInvite, listMyDealers, decodeVehicleVin, saveInventoryVehicle, createMetaInventoryFeed, metaInventoryFeed, createR2VehicleUpload, getPublicInventory, getPublicVehicle, getFeedbackDetails, submitCustomerFeedback } from "./dealers";
+export { createDealer, inviteDealerMember, acceptDealerInvite, listMyDealers, decodeVehicleVin, saveInventoryVehicle, createMetaInventoryFeed, metaInventoryFeed, createR2VehicleUpload, getPublicInventory, getPublicVehicle, getFeedbackDetails, submitCustomerFeedback, sendContactNotifications, sendFinancingNotifications } from "./dealers";

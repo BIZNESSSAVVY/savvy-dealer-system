@@ -19,7 +19,7 @@ Do not put provider credentials in `VITE_*` variables; Vite variables are shippe
 
 The application requests a short-lived upload URL from the authenticated Firebase callable function. The function checks the user's active dealership membership and inventory role, limits images to 10 MB, and returns a presigned R2 PUT URL. The browser uploads directly to R2; only the resulting public image URL is stored in the vehicle record.
 
-Set these Firebase Functions environment variables (server-side only):
+Set these Firebase Functions environment variables (server-side only). Telnyx is used by the Firebase review-link and manager-alert functions; the same Telnyx values are also used by the Netlify notification functions.
 
 - `R2_ACCOUNT_ID`: Cloudflare account ID
 - `R2_BUCKET_NAME`: the existing bucket used for vehicle images
@@ -27,6 +27,10 @@ Set these Firebase Functions environment variables (server-side only):
 - `R2_SECRET_ACCESS_KEY`: the matching secret
 - `R2_PUBLIC_BASE_URL`: the public base URL or custom domain mapped to the bucket, without a trailing slash
 - `APP_BASE_URL`: the deployed Netlify application URL, without a trailing slash
+- `TELNYX_API_KEY`: Telnyx API key for review and manager-alert SMS
+- `TELNYX_FROM_NUMBER`: authorized Telnyx sender in E.164 format
+- `MANAGER_PHONE`: optional fallback manager number; each dealership should have its own manager phone saved at onboarding
+- `TEST_PHONE`: optional test destination used only by the protected test workflow
 
 Use a bucket-scoped token with only the object permissions required. Never expose R2 credentials in frontend variables or commit them to Git.
 

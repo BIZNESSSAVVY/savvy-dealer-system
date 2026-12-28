@@ -120,6 +120,7 @@ const Feedback: React.FC = () => {
       if (vehicleData && vehicleData.id) {
         const soldVehiclesRef = doc(db, 'dealers', (new URLSearchParams(window.location.search).get('dealerId') || PUBLIC_DEALER_ID), 'sold_vehicles', vehicleData.id);
         await updateDoc(soldVehiclesRef, {
+          feedbackToken: vehicleData.feedbackToken,
           feedbackSubmitted: true,
           feedbackSentiment: 'positive',
           feedbackSubmittedAt: new Date().toISOString(),
@@ -160,6 +161,25 @@ const Feedback: React.FC = () => {
         });
       }
 
+      // Notify the dealership manager through Telnyx when feedback needs follow-up.
+      if (vehicleData) {
+        const dealerId = new URLSearchParams(window.location.search).get('dealerId') || PUBLIC_DEALER_ID;
+        try {
+          await fetch('https://us-central1-savvy-ds-49b12.cloudfunctions.net/sendManagerAlert', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              dealerId,
+              customerName: vehicleData.customerName || 'Customer',
+              customerPhone: vehicleData.customerPhone || '',
+              vehicle: [vehicleData.year, vehicleData.make, vehicleData.model].filter(Boolean).join(' '),
+              feedback: feedbackText
+            })
+          });
+        } catch (notificationError) {
+          console.error('Manager alert notification failed:', notificationError);
+        }
+      }
       // Move to completion step
       setStep('complete');
 

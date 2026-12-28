@@ -11,6 +11,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { useToast } from "@/hooks/use-toast";
 import { collection, addDoc, getDocs } from "firebase/firestore";
 import { db } from "../firebaseConfig";
+import { PUBLIC_DEALER_ID } from "@/lib/dealerConfig";
 
 const states = [
   "AB", "AL", "AK", "AZ", "AR", "BC", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY",
@@ -105,7 +106,8 @@ const Financing = () => {
   useEffect(() => {
     const fetchVehicles = async () => {
       try {
-        const vehiclesCollection = collection(db, "vehicles");
+        if (!PUBLIC_DEALER_ID) throw new Error("This dealership website has not been configured yet.");
+        const vehiclesCollection = collection(db, "dealers", PUBLIC_DEALER_ID, "inventory");
         const vehiclesSnapshot = await getDocs(vehiclesCollection);
         const vehiclesList = vehiclesSnapshot.docs.map(doc => {
           const data = doc.data();
@@ -175,8 +177,9 @@ const Financing = () => {
     setIsSubmitting(true);
 
     try {
-      // Save to Firestore first
-      const docRef = await addDoc(collection(db, "creditApplications"), {
+      // Save to the active dealership workspace first
+      if (!PUBLIC_DEALER_ID) throw new Error("This dealership website has not been configured yet.");
+      const docRef = await addDoc(collection(db, "dealers", PUBLIC_DEALER_ID, "creditApplications"), {
         ...formData,
         hasCoBuyer,
         consentAcknowledged: consentChecked,
@@ -195,6 +198,7 @@ const Financing = () => {
           },
           body: JSON.stringify({
             ...formData,
+            dealerId: PUBLIC_DEALER_ID,
             hasCoBuyer,
             consentAcknowledged: consentChecked,
             textConsentAcknowledged: textConsentChecked

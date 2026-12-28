@@ -4,12 +4,12 @@ import { PUBLIC_DEALER_ID } from '@/lib/dealerConfig';
 import { getFeedbackDetails, submitCustomerFeedback } from '@/lib/customerFeedback';
 
 // Your dealership info - CHANGE THESE!
-const GOOGLE_REVIEW_LINK = 'https://g.page/r/YOUR_GOOGLE_REVIEW_LINK/review';
 
 // Define types
 interface VehicleData {
   id: string;
   dealerName: string;
+  googleReviewUrl: string;
   vehicle: string;
 }
 
@@ -48,6 +48,7 @@ const Feedback: React.FC = () => {
         if (active) setVehicleData({
           id: details.saleId,
           dealerName: details.dealerName,
+          googleReviewUrl: details.googleReviewUrl,
           vehicle: details.vehicle
         });
       } catch (error) {
@@ -80,7 +81,12 @@ const Feedback: React.FC = () => {
         sentiment: 'positive',
         feedbackText: ''
       });
-      window.location.href = GOOGLE_REVIEW_LINK;
+      if (vehicleData.googleReviewUrl && /^https:\/\//i.test(vehicleData.googleReviewUrl)) {
+        window.location.href = vehicleData.googleReviewUrl;
+      } else {
+        setStep("complete");
+        setSubmitting(false);
+      }
     } catch (error) {
       console.error('Positive feedback submission failed:', error);
       alert(error instanceof Error ? error.message : 'Unable to save feedback. Please try again.');
@@ -300,10 +306,9 @@ const Feedback: React.FC = () => {
                 ) : (
                   <>
                     <div className="p-4 bg-green-50 rounded border border-green-200 text-left">
-                      <p className="font-medium text-green-800">📝 Feedback Received</p>
+                      <p className="font-medium text-green-800">{sentiment === "positive" ? "Thank You for Your Positive Feedback" : "📝 Feedback Received"}</p>
                       <p className="text-sm text-green-700 mt-1">
-                        Your suggestions have been forwarded to our management team for review.
-                        We'll use your input to improve our service.
+                        {sentiment === 'positive' ? 'We appreciate your business and are glad you had a positive experience.' : "Your suggestions have been forwarded to our management team for review. We'll use your input to improve our service."}
                       </p>
                     </div>
                     <p className="text-gray-600">

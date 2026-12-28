@@ -19,6 +19,7 @@ export const handler = async (event) => {
 
   const dealerId = text(body.dealerId, 128);
   const applicantPhone = phone(body.mobilePhone);
+  const applicantEmail = text(body.email, 254);
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) || body.consentAcknowledged !== true) {
     return json(400, { error: "A valid dealership and applicant consent are required." });
   }
@@ -32,7 +33,7 @@ export const handler = async (event) => {
   if (!telnyxApiKey || !telnyxFromNumber || !notificationPhone) {
     return json(503, { error: "SMS notifications are not configured yet." });
   }
-  if (notificationEmail && (!resendApiKey || !resendFromEmail)) {
+  if ((notificationEmail || applicantEmail) && (!resendApiKey || !resendFromEmail)) {
     return json(503, { error: "Email notifications are enabled but Resend is not configured." });
   }
 
@@ -59,19 +60,32 @@ export const handler = async (event) => {
         })
       }).then((response) => { if (!response.ok) throw new Error(`Applicant SMS failed: ${response.status}`); })
     );
-    const emailTask = notificationEmail
-      ? fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${resendApiKey}` },
-          body: JSON.stringify({
-            from: resendFromEmail,
-            to: [notificationEmail],
-            subject: "New financing application received",
-            text: `A financing application was submitted for dealership ${dealerId}. Sign in to the secure dealership dashboard to review it. This notification intentionally contains no applicant identity, Social Security number, date of birth, driver's license, bank, or financial details.`
-          })
-        }).then((response) => { if (!response.ok) throw new Error(`Resend failed: ${response.status}`); })
-      : Promise.resolve();
-    await Promise.all([...smsTasks, emailTask]);
+    const emailTasks = [];
+    if (notificationEmail) emailTasks.push(
+      fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${resendApiKey}` },
+        body: JSON.stringify({
+          from: resendFromEmail,
+          to: [notificationEmail],
+          subject: "New financing application received",
+          text: `A financing application was submitted for dealership ${dealerId}. Sign in to the secure dealership dashboard to review it. This notification intentionally contains no applicant identity, Social Security number, date of birth, driver's license, bank, or financial details.`
+        })
+      }).then((response) => { if (!response.ok) throw new Error(`Manager email failed: ${response.status}`); })
+    );
+    if (applicantEmail) emailTasks.push(
+      fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${resendApiKey}` },
+        body: JSON.stringify({
+          from: resendFromEmail,
+          to: [applicantEmail],
+          subject: "We received your financing application",
+          text: "Thank you. We received your financing application. The dealership team will contact you about next steps. For your privacy, this email does not contain a copy of your application or any sensitive identity or financial information."
+        })
+      }).then((response) => { if (!response.ok) throw new Error(`Applicant email failed: ${response.status}`); })
+    );
+    await Promise.all([...smsTasks, ...emailTasks]);
     return json(200, { success: true, message: "Financing notifications sent." });
   } catch (error) {
     console.error("Financing notification delivery failed:", error instanceof Error ? error.message : "Unknown error");

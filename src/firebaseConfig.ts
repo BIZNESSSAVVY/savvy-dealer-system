@@ -5,33 +5,33 @@ import { getStorage } from "firebase/storage";
 import { getAuth } from "firebase/auth";
 import { getFunctions } from "firebase/functions";
 
-// Firebase configuration
+// Firebase configuration for the Savvy Dealer System project.
 const firebaseConfig = {
-  apiKey: "AIzaSyB0KpMbEaAJfmrDUCeROXDp-K9sp6VZ-6E",
-  authDomain: "savvy-ds-49b12.firebaseapp.com",
-  projectId: "savvy-ds-49b12",
-  storageBucket: "savvy-ds-49b12.firebasestorage.app",
-  messagingSenderId: "1036747803556",
-  appId: "1:1036747803556:web:9aa34c2fc0d6634c408f31",
-  measurementId: "G-4G1957VNGL"
+  apiKey: "AIzaSyCC3IYSgy-sl81MlsRki_nrg0-uG_JYvpY",
+  authDomain: "savvy-dealer-platform.firebaseapp.com",
+  projectId: "savvy-dealer-platform",
+  storageBucket: "savvy-dealer-platform.firebasestorage.app",
+  messagingSenderId: "184389796055",
+  appId: "1:184389796055:web:c2c92e2baaacba55a2b092",
+  measurementId: "G-N6LYEZWQTH"
 };
 
-// Initialize Firebase only if it hasn't been initialized
+// Initialize Firebase only if it hasn't been initialized.
 let app;
 try {
-    app = initializeApp(firebaseConfig);
-    console.log("Firebase initialized:", app.name);
+  app = initializeApp(firebaseConfig);
+  console.log("Firebase initialized:", app.name);
 } catch (error: any) {
-    if (error.code === 'app/duplicate-app') {
-        console.warn("Firebase app '[DEFAULT]' already initialized, using existing instance.");
-        app = getApp();
-    } else {
-        console.error("Firebase initialization error:", error);
-        throw error;
-    }
+  if (error.code === "app/duplicate-app") {
+    console.warn("Firebase app '[DEFAULT]' already initialized, using existing instance.");
+    app = getApp();
+  } else {
+    console.error("Firebase initialization error:", error);
+    throw error;
+  }
 }
 
-// Initialize services
+// Initialize services.
 const db = getFirestore(app);
 const storage = getStorage(app);
 const auth = getAuth(app);

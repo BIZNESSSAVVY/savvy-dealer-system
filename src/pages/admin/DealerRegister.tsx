@@ -21,6 +21,8 @@ export default function DealerRegister() {
   const [websiteUrl, setWebsiteUrl] = useState("");
   const [googleReviewUrl, setGoogleReviewUrl] = useState("");
   const [busy, setBusy] = useState(false);
+  // Keep one ID for this form session so a retry cannot create a duplicate dealership.
+  const [requestId] = useState(() => crypto.randomUUID());
   const { refreshDealerships } = useDealer();
   const { currentUser } = useAuth();
   const navigate = useNavigate();
@@ -48,7 +50,8 @@ export default function DealerRegister() {
         name: dealerName.trim(),
         managerPhone: managerPhone.trim(),
         websiteUrl: websiteUrl.trim(),
-        googleReviewUrl: googleReviewUrl.trim()
+        googleReviewUrl: googleReviewUrl.trim(),
+        requestId
       });
       if (!created.data?.dealerId) {
         throw new Error("The dealership service did not return a dealership ID. Please retry; do not create another account.");

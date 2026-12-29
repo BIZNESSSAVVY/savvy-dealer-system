@@ -2,7 +2,28 @@ import { functionsBaseUrl } from "@/firebaseConfig";
 
 export interface PublicVehicleRecord {
   id: string;
-  [key: string]: any;
+  make: string;
+  model: string;
+  year: number;
+  price: number;
+  mileage: number;
+  engine: string;
+  transmission: string;
+  fuelType: string;
+  exteriorColor: string;
+  interiorColor: string;
+  vin: string;
+  stockNumber?: string;
+  condition?: string;
+  isNew: boolean;
+  isFeatured?: boolean;
+  description: string;
+  images: string[];
+  features: string[];
+  options: string[];
+  drivetrain?: string;
+  mpg?: string;
+  bodyStyle?: string;
 }
 
 async function readJson<T>(url: string): Promise<T> {

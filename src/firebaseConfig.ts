@@ -20,8 +20,8 @@ let app;
 try {
   app = initializeApp(firebaseConfig);
   console.log("Firebase initialized:", app.name);
-} catch (error: any) {
-  if (error.code === "app/duplicate-app") {
+} catch (error: unknown) {
+  if (error instanceof Error && "code" in error && error.code === "app/duplicate-app") {
     console.warn("Firebase app '[DEFAULT]' already initialized, using existing instance.");
     app = getApp();
   } else {

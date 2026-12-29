@@ -1,7 +1,7 @@
 // src/pages/admin/InventoryDashboard.tsx
 // CLEAN IMPLEMENTATION - Native BarcodeDetector with ZXing fallback
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
@@ -76,6 +76,25 @@ const sendReviewLinkToCustomer = async (soldVehicleData: {
 
 const MAX_IMAGES = 10;
 const NHTSA_API_BASE = 'https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues';
+type ZXingResult = {
+    text?: string;
+    rawValue?: string;
+    getText?: () => string;
+};
+type ZXingReader = {
+    reset: () => void;
+    decodeFromCanvas?: (canvas: HTMLCanvasElement) => ZXingResult | null;
+    decodeBitmap?: (source: ImageBitmap) => Promise<ZXingResult | null>;
+};
+type ZXingGlobal = {
+    BrowserMultiFormatReader?: new () => ZXingReader;
+};
+type ScannerWindow = Window & {
+    ZXing?: ZXingGlobal;
+    BarcodeDetector?: new (options?: { formats?: string[] }) => {
+        detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string; data?: string }>>;
+    };
+};
 
 // ====================================================================
 // SCHEMA DEFINITION
@@ -276,7 +295,7 @@ export const InventoryDashboard: React.FC = () => {
     const streamRef = React.useRef<MediaStream | null>(null);
     const rafRef = React.useRef<number | null>(null);
     const isScanningRef = React.useRef<boolean>(false);
-    const zxingReaderRef = React.useRef<any>(null);
+    const zxingReaderRef = React.useRef<ZXingReader | null>(null);
 
     // Mark Sold State
     const [showSoldModal, setShowSoldModal] = useState(false);
@@ -474,7 +493,7 @@ export const InventoryDashboard: React.FC = () => {
 
     const loadZXing = async () => {
         return new Promise<void>((resolve) => {
-            if ((window as any).ZXing) {
+            if ((window as ScannerWindow).ZXing) {
                 resolve();
                 return;
             }
@@ -532,11 +551,12 @@ export const InventoryDashboard: React.FC = () => {
             setScanStatus('Scanner active — point at VIN barcode');
             // Start scanning loop that chooses best method
             startCameraScanning();
-        } catch (e: any) {
-            console.error('❌ Camera error:', e);
-            const msg = e.name === 'NotAllowedError' 
+        } catch (error: unknown) {
+            console.error('❌ Camera error:', error);
+            const cameraError = error as { name?: string; message?: string };
+            const msg = cameraError.name === 'NotAllowedError'
                 ? 'Camera access denied. Allow camera in settings.' 
-                : `Camera error: ${e.message || e.toString()}`;
+                : `Camera error: ${cameraError.message || (error instanceof Error ? error.message : String(error))}`;
             setCameraError(msg);
             setIsCameraScanning(false);
             isScanningRef.current = false;
@@ -557,7 +577,7 @@ export const InventoryDashboard: React.FC = () => {
         stopStream();
         // Reset ZXing reader if present
         if (zxingReaderRef.current && typeof zxingReaderRef.current.reset === 'function') {
-            try { zxingReaderRef.current.reset(); } catch(e) {}
+            try { zxingReaderRef.current.reset(); } catch (error) { console.warn('ZXing reset failed:', error); }
             zxingReaderRef.current = null;
         }
     };
@@ -593,12 +613,12 @@ export const InventoryDashboard: React.FC = () => {
         const ctx = canvas.getContext('2d');
 
         // ZXing setup placeholder
-        let zxingReader: any = null;
+        let zxingReader: ZXingReader | null = null;
 
         if (!useNative) {
             // Load ZXing library and prepare reader
             await loadZXing();
-            const ZXing = (window as any).ZXing;
+            const ZXing = (window as ScannerWindow).ZXing;
             if (ZXing && ZXing.BrowserMultiFormatReader) {
                 zxingReader = new ZXing.BrowserMultiFormatReader();
                 zxingReaderRef.current = zxingReader;
@@ -609,7 +629,7 @@ export const InventoryDashboard: React.FC = () => {
         }
 
         // For BarcodeDetector: try a broad set of formats
-        let detector: any = null;
+        let detector: { detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string; data?: string }>> } | null = null;
         if (useNative) {
             try {
                 // preferred formats include PDF417 and common 1D types; if constructor supports options, pass formats
@@ -619,9 +639,9 @@ export const InventoryDashboard: React.FC = () => {
                 ];
                 try {
                     // Some browsers expect format strings; others ignore unknown formats gracefully
-                    detector = new (window as any).BarcodeDetector({ formats });
+                    detector = new (window as ScannerWindow).BarcodeDetector!({ formats });
                 } catch {
-                    detector = new (window as any).BarcodeDetector();
+                    detector = new (window as ScannerWindow).BarcodeDetector!();
                 }
                 console.log('✅ Native BarcodeDetector created');
             } catch (err) {
@@ -662,8 +682,8 @@ export const InventoryDashboard: React.FC = () => {
                     try {
                         // create ImageBitmap from canvas for detector (better performance)
                         const bitmap = await createImageBitmap(canvas);
-                        const barcodes = await detector.detect(bitmap as any);
-                        bitmap.close && bitmap.close();
+                        const barcodes = await detector.detect(bitmap);
+                        if (typeof bitmap.close === 'function') bitmap.close();
                         if (barcodes && barcodes.length > 0) {
                             for (const b of barcodes) {
                                 const raw = b.rawValue || (b.data) || '';
@@ -688,7 +708,7 @@ export const InventoryDashboard: React.FC = () => {
                         // The ZXing UMD exposes decodeFromCanvas via .decodeFromCanvas? We'll use decodeFromCanvas approach:
                         // Some versions provide: zxingReader.decodeFromCanvas(canvas)
                         // If not available, use decodeFromCanvas via BrowserMultiFormatReader.prototype.decodeFromCanvas
-                        const ZXingLib = (window as any).ZXing;
+                        const ZXingLib = (window as ScannerWindow).ZXing;
                         if (ZXingLib && zxingReader && typeof zxingReader.decodeFromCanvas === 'function') {
                             try {
                                 const result = zxingReader.decodeFromCanvas(canvas);
@@ -714,7 +734,7 @@ export const InventoryDashboard: React.FC = () => {
                                 // create ImageBitmap and call decode
                                 const bitmap = await createImageBitmap(canvas);
                                 const result = await zxingReader.decodeBitmap(bitmap);
-                                bitmap.close && bitmap.close();
+                                if (typeof bitmap.close === 'function') bitmap.close();
                                 if (result) {
                                     const raw = result.getText ? result.getText() : (result.text || result.rawValue || '');
                                     const candidate = cleanPotentialVIN(raw);
@@ -730,7 +750,7 @@ export const InventoryDashboard: React.FC = () => {
                         // As a last resort, attempt the commonly-available decodeFromCanvas async usage:
                         if (zxingReader && typeof zxingReader.decodeFromCanvas === 'function') {
                             try {
-                                const result = await new Promise<any>((resolve) => {
+                                const result = await new Promise<ZXingResult | null>((resolve) => {
                                     try {
                                         const r = zxingReader.decodeFromCanvas(canvas);
                                         resolve(r);
@@ -781,7 +801,9 @@ export const InventoryDashboard: React.FC = () => {
             isScanningRef.current = false;
             if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
             stopStream();
-        } catch (e) {}
+        } catch (error) {
+            console.warn('Unable to stop camera resources:', error);
+        }
 
         setIsCameraOpen(false);
         setIsCameraScanning(false);
@@ -826,9 +848,9 @@ export const InventoryDashboard: React.FC = () => {
                 duration: 5000,
             });
 
-        } catch (e: any) {
+        } catch (error: unknown) {
             setVinDecodeStatus('error');
-            const errorMessage = e.message || 'Failed to decode VIN';
+            const errorMessage = error instanceof Error ? error.message : 'Failed to decode VIN';
             setVinDecodeMessage(`Scanned: ${vin} - ${errorMessage}`);
             addForm.setValue('vin', vin);
             
@@ -849,7 +871,7 @@ export const InventoryDashboard: React.FC = () => {
             if (rafRef.current) cancelAnimationFrame(rafRef.current);
             stopStream();
             if (zxingReaderRef.current && typeof zxingReaderRef.current.reset === 'function') {
-                try { zxingReaderRef.current.reset(); } catch(e) {}
+                try { zxingReaderRef.current.reset(); } catch (error) { console.warn('ZXing cleanup failed:', error); }
             }
         };
     }, []);
@@ -880,7 +902,7 @@ export const InventoryDashboard: React.FC = () => {
     // CRUD OPERATIONS
     // ====================================================================
     
-    const fetchInventory = async () => {
+    const fetchInventory = useCallback(async () => {
         setIsLoading(true);
         try {
             if (!currentDealer) { setInventory([]); setIsLoading(false); return; }
@@ -923,11 +945,11 @@ export const InventoryDashboard: React.FC = () => {
         } finally {
             setIsLoading(false);
         }
-    };
+    }, [currentDealer, toast]);
 
     useEffect(() => {
         fetchInventory();
-    }, [currentDealer?.dealerId]);
+    }, [fetchInventory]);
 
     const onAddSubmit = async (values: InventoryFormValues) => {
         if (filesToUpload.length === 0) {
@@ -1129,7 +1151,7 @@ export const InventoryDashboard: React.FC = () => {
     const uploadDisabled = totalImages >= MAX_IMAGES;
 
     // Helper function to determine field styling based on value state
-    const getFieldClassName = (value: any, isRequired: boolean = true) => {
+    const getFieldClassName = (value: unknown, isRequired: boolean = true) => {
         if (!isRequired) return "";
         if (value && value !== "" && value !== 0) {
             return "border-l-4 border-l-emerald-500 bg-emerald-50/30 transition-all duration-200";

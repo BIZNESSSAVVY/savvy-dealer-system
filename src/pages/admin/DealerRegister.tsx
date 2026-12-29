@@ -22,7 +22,7 @@ export default function DealerRegister() {
   const [googleReviewUrl, setGoogleReviewUrl] = useState("");
   const [busy, setBusy] = useState(false);
   // Keep one ID for this form session so a retry cannot create a duplicate dealership.
-  const [requestId] = useState(() => crypto.randomUUID());
+  const [requestId] = useState(() => typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `registration-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const { refreshDealerships } = useDealer();
   const { currentUser } = useAuth();
   const navigate = useNavigate();
@@ -81,7 +81,7 @@ export default function DealerRegister() {
         <form onSubmit={submit} className="space-y-4">
           <div className="space-y-2"><Label htmlFor="dealerName">Dealership name</Label><Input id="dealerName" value={dealerName} onChange={(e) => setDealerName(e.target.value)} required /></div>
           <div className="space-y-2"><Label htmlFor="ownerName">Your name</Label><Input id="ownerName" value={ownerName} onChange={(e) => setOwnerName(e.target.value)} required /></div>
-          <div className="space-y-2"><Label htmlFor="managerPhone">Dealership contact phone</Label><Input id="managerPhone" type="tel" value={managerPhone} onChange={(e) => setManagerPhone(e.target.value)} placeholder="+1 302 555 0100" required /></div>
+          <div className="space-y-2"><Label htmlFor="managerPhone">Dealership contact phone</Label><Input id="managerPhone" type="tel" value={managerPhone} onChange={(e) => setManagerPhone(e.target.value)} placeholder="Optional — add a contact number" /></div>
           <div className="space-y-2"><Label htmlFor="websiteUrl">Dealership website</Label><Input id="websiteUrl" type="url" value={websiteUrl} onChange={(e) => setWebsiteUrl(e.target.value)} placeholder="https://yourdealership.com" /></div>
           <div className="space-y-2"><Label htmlFor="googleReviewUrl">Google review link (optional)</Label><Input id="googleReviewUrl" type="url" value={googleReviewUrl} onChange={(e) => setGoogleReviewUrl(e.target.value)} placeholder="https://g.page/r/your-review-link" /></div>
           {!currentUser && <>

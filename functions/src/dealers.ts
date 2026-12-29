@@ -36,37 +36,55 @@ export const createDealer = onCall(async (request) => {
   const managerPhone = clean(request.data?.managerPhone, 30);
   const websiteUrl = clean(request.data?.websiteUrl, 500);
   const googleReviewUrl = clean(request.data?.googleReviewUrl, 500);
+  const requestId = clean(request.data?.requestId, 80);
   if (googleReviewUrl && !/^https:\/\//i.test(googleReviewUrl)) throw new HttpsError("invalid-argument", "Google review URL must use HTTPS.");
-  if (name.length < 2 || !managerPhone) throw new HttpsError("invalid-argument", "Dealership name and contact phone are required.");
+  if (name.length < 2 || !managerPhone || !/^[A-Za-z0-9-]{16,80}$/.test(requestId)) {
+    throw new HttpsError("invalid-argument", "Dealership name, contact phone, and a valid registration request ID are required.");
+  }
 
-  const dealerRef = db.collection("dealers").doc();
-  const batch = db.batch();
-  batch.create(dealerRef, {
-    name,
-    phone: managerPhone,
-    managerPhone,
-    managerEmail: clean(user.token.email, 254).toLowerCase(),
-    websiteUrl,
-    googleReviewUrl,
-    createdBy: user.uid,
-    createdAt: FieldValue.serverTimestamp(),
-    status: "active"
+  // A retry after a network/lookup failure must return the original dealership,
+  // not create a second dealership for the same registration attempt.
+  const requestRef = db.doc(`dealer_creation_requests/${hashToken(`${user.uid}:${requestId}`)}`);
+  const dealerId = await db.runTransaction(async (transaction) => {
+    const priorRequest = await transaction.get(requestRef);
+    const priorDealerId = priorRequest.data()?.dealerId;
+    if (priorRequest.exists && typeof priorDealerId === "string") return priorDealerId;
+
+    const dealerRef = db.collection("dealers").doc();
+    const memberRef = dealerRef.collection("members").doc(user.uid);
+    const activityRef = dealerRef.collection("activity").doc();
+    transaction.create(dealerRef, {
+      name,
+      phone: managerPhone,
+      managerPhone,
+      managerEmail: clean(user.token.email, 254).toLowerCase(),
+      websiteUrl,
+      googleReviewUrl,
+      createdBy: user.uid,
+      createdAt: FieldValue.serverTimestamp(),
+      status: "active"
+    });
+    transaction.create(memberRef, {
+      uid: user.uid,
+      role: "owner",
+      displayName: clean(user.token.name, 120),
+      email: clean(user.token.email, 254).toLowerCase(),
+      active: true,
+      createdAt: FieldValue.serverTimestamp()
+    });
+    transaction.create(activityRef, {
+      type: "dealer.created",
+      actorUid: user.uid,
+      createdAt: FieldValue.serverTimestamp()
+    });
+    transaction.create(requestRef, {
+      uid: user.uid,
+      dealerId: dealerRef.id,
+      createdAt: FieldValue.serverTimestamp()
+    });
+    return dealerRef.id;
   });
-  batch.create(dealerRef.collection("members").doc(user.uid), {
-    uid: user.uid,
-    role: "owner",
-    displayName: clean(user.token.name, 120),
-    email: clean(user.token.email, 254).toLowerCase(),
-    active: true,
-    createdAt: FieldValue.serverTimestamp()
-  });
-  batch.create(dealerRef.collection("activity").doc(), {
-    type: "dealer.created",
-    actorUid: user.uid,
-    createdAt: FieldValue.serverTimestamp()
-  });
-  await batch.commit();
-  return { dealerId: dealerRef.id };
+  return { dealerId };
 });
 
 /** Issues a single-use, seven-day invitation. The raw token is returned once for delivery by a trusted email service. */

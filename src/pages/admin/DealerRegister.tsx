@@ -43,7 +43,7 @@ export default function DealerRegister() {
         await updateProfile(currentUser, { displayName: ownerName.trim() });
       }
       const createDealer = httpsCallable<
-        { name: string; managerPhone: string; websiteUrl: string; googleReviewUrl: string },
+        { name: string; managerPhone: string; websiteUrl: string; googleReviewUrl: string; requestId: string },
         { dealerId: string }
       >(functions, "createDealer");
       const created = await createDealer({

@@ -30,7 +30,7 @@ async function requireManager(dealerId: string, uid: string) {
 }
 
 /** Creates the dealer and its first owner membership atomically. */
-export const createDealer = onCall(async (request) => {
+const createDealerHandler = async (request) => {
   const user = requireUser(request);
   // Accept the field names used by both the registration page and older signup clients.
   const name = clean(request.data?.name ?? request.data?.dealerName ?? request.data?.dealershipName, 100);
@@ -88,7 +88,11 @@ export const createDealer = onCall(async (request) => {
     return dealerRef.id;
   });
   return { dealerId };
-});
+};
+
+// New callable name avoids stale deployed createDealer endpoints from the earlier onboarding build.
+export const registerDealership = onCall(createDealerHandler);
+export const createDealer = onCall(createDealerHandler);
 
 /** Issues a single-use, seven-day invitation. The raw token is returned once for delivery by a trusted email service. */
 export const inviteDealerMember = onCall(async (request) => {

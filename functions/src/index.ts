@@ -276,5 +276,5 @@ export {
     saveInventoryVehicle, deleteInventoryVehicle, completeVehicleSale, submitCreditApplication,
     createMetaInventoryFeed, metaInventoryFeed, createR2VehicleUpload, getPublicInventory,
     getPublicVehicle, resolvePublicDealer, getFeedbackDetails, submitCustomerFeedback,
-    submitContactRequest, sendContactNotifications, sendFinancingNotifications, deleteR2VehicleImage
+    submitContactRequest, sendContactNotifications, deleteR2VehicleImage
 } from "./dealers";

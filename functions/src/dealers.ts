@@ -710,7 +710,7 @@ export const createMetaInventoryFeed = onCall(async (request) => {
     metaFeedTokenHash: hashToken(token),
     metaFeedUpdatedAt: FieldValue.serverTimestamp()
   });
-  const url = `https://us-central1-savvy-ds-49b12.cloudfunctions.net/metaInventoryFeed?dealerId=${encodeURIComponent(dealerId)}&token=${encodeURIComponent(token)}`;
+  const url = `https://us-central1-savvy-dealer-platform.cloudfunctions.net/metaInventoryFeed?dealerId=${encodeURIComponent(dealerId)}&token=${encodeURIComponent(token)}`;
   return { url, rotated: true };
 });
 

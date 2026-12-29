@@ -32,14 +32,17 @@ async function requireManager(dealerId: string, uid: string) {
 /** Creates the dealer and its first owner membership atomically. */
 export const createDealer = onCall(async (request) => {
   const user = requireUser(request);
-  const name = clean(request.data?.name, 100);
-  const managerPhone = clean(request.data?.managerPhone, 30);
+  // Accept the field names used by both the registration page and older signup clients.
+  const name = clean(request.data?.name ?? request.data?.dealerName ?? request.data?.dealershipName, 100);
+  const managerPhone = clean(request.data?.managerPhone ?? request.data?.contactPhone ?? request.data?.phone, 30);
   const websiteUrl = clean(request.data?.websiteUrl, 500);
   const googleReviewUrl = clean(request.data?.googleReviewUrl, 500);
-  const requestId = clean(request.data?.requestId, 80);
+  // The request ID is an internal idempotency key, not a field the user should have to supply.
+  const suppliedRequestId = clean(request.data?.requestId ?? request.data?.registrationRequestId, 80);
+  const requestId = /^[A-Za-z0-9-]{16,80}$/.test(suppliedRequestId) ? suppliedRequestId : randomUUID();
   if (googleReviewUrl && !/^https:\/\//i.test(googleReviewUrl)) throw new HttpsError("invalid-argument", "Google review URL must use HTTPS.");
-  if (name.length < 2 || !managerPhone || !/^[A-Za-z0-9-]{16,80}$/.test(requestId)) {
-    throw new HttpsError("invalid-argument", "Dealership name, contact phone, and a valid registration request ID are required.");
+  if (name.length < 2) {
+    throw new HttpsError("invalid-argument", "Enter a dealership name to create the workspace.");
   }
 
   // A retry after a network/lookup failure must return the original dealership,

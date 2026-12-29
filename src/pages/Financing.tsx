@@ -9,9 +9,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { useToast } from "@/hooks/use-toast";
-import { collection, addDoc } from "firebase/firestore";
-import { db } from "../firebaseConfig";
-import { PUBLIC_DEALER_ID } from "@/lib/dealerConfig";
+import { httpsCallable } from "firebase/functions";
+import { functions } from "../firebaseConfig";
+import { usePublicDealer } from "@/contexts/PublicDealerContext";
 import { listPublicVehicles } from "@/lib/publicInventory";
 
 const states = [
@@ -30,6 +30,7 @@ interface InventoryVehicle {
 }
 
 const Financing = () => {
+  const { dealerId: publicDealerId, loading: dealerLoading } = usePublicDealer();
   const { toast } = useToast();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [consentChecked, setConsentChecked] = useState(false);
@@ -108,8 +109,9 @@ const Financing = () => {
     let active = true;
     const fetchVehicles = async () => {
       try {
-        if (!PUBLIC_DEALER_ID) throw new Error("This dealership website has not been configured yet.");
-        const records = await listPublicVehicles(PUBLIC_DEALER_ID);
+        if (dealerLoading) return;
+        if (!publicDealerId) throw new Error("This dealership website has not been configured yet.");
+        const records = await listPublicVehicles(publicDealerId);
         const vehiclesList: InventoryVehicle[] = records.map((data) => ({
           id: data.id,
           year: data.year || 0,
@@ -132,7 +134,7 @@ const Financing = () => {
     };
     fetchVehicles();
     return () => { active = false; };
-  }, [toast]);
+  }, [toast, publicDealerId, dealerLoading]);
 
   const handleInputChange = (field: string, value: string) => {
     setFormData(prev => ({ ...prev, [field]: value }));
@@ -169,50 +171,24 @@ const Financing = () => {
     setIsSubmitting(true);
 
     try {
-      // Save to the active dealership workspace first
-      if (!PUBLIC_DEALER_ID) throw new Error("This dealership website has not been configured yet.");
-      const docRef = await addDoc(collection(db, "dealers", PUBLIC_DEALER_ID, "creditApplications"), {
-        ...formData,
+      if (!publicDealerId) throw new Error("This dealership website has not been configured yet.");
+      const submitApplication = httpsCallable<
+        { dealerId: string; application: typeof formData; hasCoBuyer: boolean; consentAcknowledged: boolean; textConsentAcknowledged: boolean },
+        { applicationId: string; notificationsSent: boolean }
+      >(functions, "submitCreditApplication");
+      const result = await submitApplication({
+        dealerId: publicDealerId,
+        application: formData,
         hasCoBuyer,
         consentAcknowledged: consentChecked,
-        textConsentAcknowledged: textConsentChecked,
-        submittedAt: new Date().toISOString()
+        textConsentAcknowledged: textConsentChecked
       });
-
-      console.log("Document written with ID: ", docRef.id);
-
-      // Send notifications via API endpoint
-      try {
-        const response = await fetch('https://us-central1-savvy-ds-49b12.cloudfunctions.net/sendFinancingNotifications', {
-          method: 'POST',
-          headers: { 
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            ...formData,
-            dealerId: PUBLIC_DEALER_ID,
-            hasCoBuyer,
-            consentAcknowledged: consentChecked,
-            textConsentAcknowledged: textConsentChecked
-          })
-        });
-
-        const data = await response.json();
-
-        if (!response.ok) {
-          console.error('API error:', data);
-          throw new Error(data.error || 'Failed to send notifications');
-        }
-
-        console.log('Notifications sent successfully:', data);
-      } catch (apiError) {
-        console.error("Notification error (non-critical):", apiError);
-        // Don't throw - form was saved successfully
-      }
 
       toast({
         title: "Application Submitted!",
-        description: "Your credit application has been received. We'll contact you shortly."
+        description: result.data.notificationsSent
+          ? "Your application has been received. We'll contact you shortly."
+          : "Your application was saved securely, but the dealership notification could not be confirmed. The team will review it in the dashboard."
       });
 
       // Reset form

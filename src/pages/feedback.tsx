@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { PUBLIC_DEALER_ID } from '@/lib/dealerConfig';
+import { usePublicDealer } from '@/contexts/PublicDealerContext';
 import { getFeedbackDetails, submitCustomerFeedback } from '@/lib/customerFeedback';
 
 // Your dealership info - CHANGE THESE!
@@ -14,6 +14,7 @@ interface VehicleData {
 }
 
 const Feedback: React.FC = () => {
+  const { dealerId: resolvedDealerId, loading: dealerLoading } = usePublicDealer();
   const params = useParams<{ token?: string }>();
   const navigate = useNavigate();
   
@@ -29,7 +30,7 @@ const Feedback: React.FC = () => {
   const [feedbackText, setFeedbackText] = useState<string>('');
   const [error, setError] = useState<string>('');
 
-  const dealerId = new URLSearchParams(window.location.search).get('dealerId') || PUBLIC_DEALER_ID;
+  const dealerId = new URLSearchParams(window.location.search).get('dealerId') || resolvedDealerId || '';
   const dealerDisplayName = vehicleData?.dealerName || "the dealership";
   const vehicleDisplayName = vehicleData?.vehicle || "your vehicle";
 
@@ -37,6 +38,7 @@ const Feedback: React.FC = () => {
   useEffect(() => {
     let active = true;
     async function validateToken() {
+      if (dealerLoading && !new URLSearchParams(window.location.search).get('dealerId')) return;
       if (!token || !dealerId) {
         setError(!token ? 'No feedback token provided' : 'This feedback link is missing its dealership reference.');
         setLoading(false);
@@ -59,7 +61,7 @@ const Feedback: React.FC = () => {
     }
     validateToken();
     return () => { active = false; };
-  }, [token, dealerId]);
+  }, [token, dealerId, dealerLoading]);
 
   const handleSentimentSelect = (selectedSentiment: 'positive' | 'neutral' | 'negative') => {
     setSentiment(selectedSentiment);
@@ -81,12 +83,8 @@ const Feedback: React.FC = () => {
         sentiment: 'positive',
         feedbackText: ''
       });
-      if (vehicleData.googleReviewUrl && /^https:\/\//i.test(vehicleData.googleReviewUrl)) {
-        window.location.href = vehicleData.googleReviewUrl;
-      } else {
-        setStep("complete");
-        setSubmitting(false);
-      }
+      setStep("complete");
+      setSubmitting(false);
     } catch (error) {
       console.error('Positive feedback submission failed:', error);
       alert(error instanceof Error ? error.message : 'Unable to save feedback. Please try again.');
@@ -226,7 +224,22 @@ const Feedback: React.FC = () => {
             </div>
           )}
 
-          {/* STEP 2: FEEDBACK FORM (Neutral/Negative) */}
+          {vehicleData.googleReviewUrl && /^https:\/\//i.test(vehicleData.googleReviewUrl) && (
+            <div className="rounded border border-blue-200 bg-blue-50 p-4 text-left">
+              <p className="font-medium text-blue-900">Would you also like to share a public review?</p>
+              <p className="mt-1 text-sm text-blue-800">Every customer is welcome to leave an honest review, regardless of their experience.</p>
+              <a
+                href={vehicleData.googleReviewUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-3 inline-block rounded bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700"
+              >
+                Leave an honest Google review
+              </a>
+            </div>
+          )}
+
+          {/* STEP 2: OPTIONAL PRIVATE FEEDBACK FOR NEUTRAL OR NEGATIVE RATINGS */}
           {step === 'feedback' && (
             <div className="space-y-6">
               <div className={`p-4 rounded border ${sentiment === 'negative' ? 'bg-red-50 border-red-200 text-red-800' : 'bg-yellow-50 border-yellow-200 text-yellow-800'}`}>
@@ -237,9 +250,9 @@ const Feedback: React.FC = () => {
                       {sentiment === 'negative' ? 'We sincerely apologize' : 'Thanks for being honest'}
                     </p>
                     <p className="text-sm mt-1">
-                      {sentiment === 'negative' 
-                        ? 'Please share what happened. Our manager will contact you within 24 hours.'
-                        : 'What could we have done better? We value your input.'}
+                      {sentiment === 'negative'
+                          ? 'Please share what happened. Our manager will review your feedback.'
+                          : 'What could we have done better? We value your input.'}
                     </p>
                   </div>
                 </div>
@@ -281,7 +294,7 @@ const Feedback: React.FC = () => {
             </div>
           )}
 
-          {/* STEP 3: COMPLETION (Neutral/Negative) */}
+          {/* STEP 3: COMPLETION */}
           {step === 'complete' && (
             <div className="space-y-6 text-center">
               <div className="flex justify-center">

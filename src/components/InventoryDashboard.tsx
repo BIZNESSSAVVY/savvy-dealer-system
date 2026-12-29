@@ -1,16 +1,16 @@
 // src/pages/admin/InventoryDashboard.tsx
 // CLEAN IMPLEMENTATION - Native BarcodeDetector with ZXing fallback
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 
 
 // FIREBASE IMPORTS
-import { auth, db, functions } from '@/firebaseConfig';
+import { auth, db, functions, functionsBaseUrl } from '@/firebaseConfig';
 import { useDealer } from '@/contexts/DealerContext';
-import { collection, doc, getDocs, deleteDoc, updateDoc, setDoc, query, where, orderBy, limit, addDoc } from 'firebase/firestore';
+import { collection, doc, getDocs, query, where, orderBy, limit } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 
 // Shadcn/UI Imports
@@ -34,23 +34,19 @@ import { Trash2, Car, PlusCircle, Pencil, Upload, Loader2, X, Scan, AlertCircle,
 // Import Vehicle type
 import { Vehicle } from '@/types/vehicle';
 import { CustomerInteractionDashboard } from '@/pages/admin/CustomerInteractionDashboard';
+import { DealerTools } from '@/components/DealerTools';
 
 // ADD THIS NEW FUNCTION - Place it right before the InventoryDashboard component
 const sendReviewLinkToCustomer = async (soldVehicleData: {
     dealerId: string;
     soldVehicleId: string;
-    customerName: string;
-    customerPhone: string;
-    vehicleYear: number;
-    vehicleMake: string;
-    vehicleModel: string;
 }) => {
     try {
         // REPLACE THIS URL WITH YOUR ACTUAL CLOUD FUNCTION URL AFTER DEPLOYMENT
         const idToken = await auth.currentUser?.getIdToken();
         if (!idToken) throw new Error('Your session has expired. Please sign in again.');
         const response = await fetch(
-            'https://us-central1-savvy-ds-49b12.cloudfunctions.net/sendReviewLink',
+            `${functionsBaseUrl}/sendReviewLink`,
             {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
@@ -80,6 +76,25 @@ const sendReviewLinkToCustomer = async (soldVehicleData: {
 
 const MAX_IMAGES = 10;
 const NHTSA_API_BASE = 'https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues';
+type ZXingResult = {
+    text?: string;
+    rawValue?: string;
+    getText?: () => string;
+};
+type ZXingReader = {
+    reset: () => void;
+    decodeFromCanvas?: (canvas: HTMLCanvasElement) => ZXingResult | null;
+    decodeBitmap?: (source: ImageBitmap) => Promise<ZXingResult | null>;
+};
+type ZXingGlobal = {
+    BrowserMultiFormatReader?: new () => ZXingReader;
+};
+type ScannerWindow = Window & {
+    ZXing?: ZXingGlobal;
+    BarcodeDetector?: new (options?: { formats?: string[] }) => {
+        detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string; data?: string }>>;
+    };
+};
 
 // ====================================================================
 // SCHEMA DEFINITION
@@ -280,7 +295,7 @@ export const InventoryDashboard: React.FC = () => {
     const streamRef = React.useRef<MediaStream | null>(null);
     const rafRef = React.useRef<number | null>(null);
     const isScanningRef = React.useRef<boolean>(false);
-    const zxingReaderRef = React.useRef<any>(null);
+    const zxingReaderRef = React.useRef<ZXingReader | null>(null);
 
     // Mark Sold State
     const [showSoldModal, setShowSoldModal] = useState(false);
@@ -354,63 +369,32 @@ export const InventoryDashboard: React.FC = () => {
         try {
             setIsSubmitting(true);
             
-            console.log('🟢 Marking vehicle as sold:', {
-                vehicleId: selectedVehicle.id,
-                vehicle: `${selectedVehicle.year} ${selectedVehicle.make} ${selectedVehicle.model}`,
-                customerName,
-                customerPhone,
-                requestFeedback,
-            });
-
-            // 1. ADD TO sold_vehicles COLLECTION
             if (!currentDealer) return;
-            const soldVehiclesRef = collection(db, 'dealers', currentDealer.dealerId, 'sold_vehicles');
-            const soldVehicleData = {
+            const completeSale = httpsCallable<
+                { dealerId: string; vehicleId: string; customerName: string; customerPhone: string; requestFeedback: boolean },
+                { saleId: string }
+            >(functions, 'completeVehicleSale');
+            const saleResult = await completeSale({
+                dealerId: currentDealer.dealerId,
                 vehicleId: selectedVehicle.id,
                 customerName: customerName,
                 customerPhone: customerPhone,
-                requestFeedback: requestFeedback,
-                feedbackSent: false,
-                vin: selectedVehicle.vin,
-                year: selectedVehicle.year,
-                make: selectedVehicle.make,
-                model: selectedVehicle.model,
-                price: selectedVehicle.price,
-                mileage: selectedVehicle.mileage,
-                stockNumber: selectedVehicle.stockNumber || '',
-                dateSold: new Date().toISOString(),
-                createdAt: new Date().toISOString(),
-                images: selectedVehicle.images || [],
-                isNew: selectedVehicle.isNew || false,
-                isFeatured: selectedVehicle.isFeatured || false
-            };
-            
-            console.log('📝 Saving to sold_vehicles');
-            const soldDocRef = await addDoc(soldVehiclesRef, soldVehicleData);
-            console.log('✅ Added to sold_vehicles with ID:', soldDocRef.id);
+                requestFeedback
+            });
+            const saleId = saleResult.data.saleId;
 
-            // 2. SEND REVIEW LINK IMMEDIATELY
             if (requestFeedback) {
-                console.log('📱 Sending review link...');
-                
                 const reviewSent = await sendReviewLinkToCustomer({
                     dealerId: currentDealer.dealerId,
-                    soldVehicleId: soldDocRef.id,
-                    customerName: customerName,
-                    customerPhone: customerPhone,
-                    vehicleYear: selectedVehicle.year,
-                    vehicleMake: selectedVehicle.make,
-                    vehicleModel: selectedVehicle.model
+                    soldVehicleId: saleId
                 });
                 
                 if (reviewSent) {
-                    console.log('✅ Review link sent');
                     toast({
                         title: "Success! 🎉",
                         description: `Vehicle sold & review link sent to ${customerName}`,
                     });
                 } else {
-                    console.warn('⚠️ Review link failed');
                     toast({
                         title: "Partial Success",
                         description: "Vehicle sold but review link failed. Check logs.",
@@ -424,14 +408,8 @@ export const InventoryDashboard: React.FC = () => {
                 });
             }
 
-            // 3. REMOVE FROM INVENTORY
-            const vehicleRef = doc(db, 'dealers', currentDealer.dealerId, 'inventory', selectedVehicle.id);
-            await deleteDoc(vehicleRef);
-            
-            // 4. UPDATE STATE
             setInventory(prev => prev.filter(v => v.id !== selectedVehicle.id));
             
-            // 5. RESET
             setCustomerName('');
             setCustomerPhone('');
             setRequestFeedback(true);
@@ -515,7 +493,7 @@ export const InventoryDashboard: React.FC = () => {
 
     const loadZXing = async () => {
         return new Promise<void>((resolve) => {
-            if ((window as any).ZXing) {
+            if ((window as ScannerWindow).ZXing) {
                 resolve();
                 return;
             }
@@ -573,11 +551,12 @@ export const InventoryDashboard: React.FC = () => {
             setScanStatus('Scanner active — point at VIN barcode');
             // Start scanning loop that chooses best method
             startCameraScanning();
-        } catch (e: any) {
-            console.error('❌ Camera error:', e);
-            const msg = e.name === 'NotAllowedError' 
+        } catch (error: unknown) {
+            console.error('❌ Camera error:', error);
+            const cameraError = error as { name?: string; message?: string };
+            const msg = cameraError.name === 'NotAllowedError'
                 ? 'Camera access denied. Allow camera in settings.' 
-                : `Camera error: ${e.message || e.toString()}`;
+                : `Camera error: ${cameraError.message || (error instanceof Error ? error.message : String(error))}`;
             setCameraError(msg);
             setIsCameraScanning(false);
             isScanningRef.current = false;
@@ -598,7 +577,7 @@ export const InventoryDashboard: React.FC = () => {
         stopStream();
         // Reset ZXing reader if present
         if (zxingReaderRef.current && typeof zxingReaderRef.current.reset === 'function') {
-            try { zxingReaderRef.current.reset(); } catch(e) {}
+            try { zxingReaderRef.current.reset(); } catch (error) { console.warn('ZXing reset failed:', error); }
             zxingReaderRef.current = null;
         }
     };
@@ -634,12 +613,12 @@ export const InventoryDashboard: React.FC = () => {
         const ctx = canvas.getContext('2d');
 
         // ZXing setup placeholder
-        let zxingReader: any = null;
+        let zxingReader: ZXingReader | null = null;
 
         if (!useNative) {
             // Load ZXing library and prepare reader
             await loadZXing();
-            const ZXing = (window as any).ZXing;
+            const ZXing = (window as ScannerWindow).ZXing;
             if (ZXing && ZXing.BrowserMultiFormatReader) {
                 zxingReader = new ZXing.BrowserMultiFormatReader();
                 zxingReaderRef.current = zxingReader;
@@ -650,7 +629,7 @@ export const InventoryDashboard: React.FC = () => {
         }
 
         // For BarcodeDetector: try a broad set of formats
-        let detector: any = null;
+        let detector: { detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string; data?: string }>> } | null = null;
         if (useNative) {
             try {
                 // preferred formats include PDF417 and common 1D types; if constructor supports options, pass formats
@@ -660,9 +639,9 @@ export const InventoryDashboard: React.FC = () => {
                 ];
                 try {
                     // Some browsers expect format strings; others ignore unknown formats gracefully
-                    detector = new (window as any).BarcodeDetector({ formats });
+                    detector = new (window as ScannerWindow).BarcodeDetector!({ formats });
                 } catch {
-                    detector = new (window as any).BarcodeDetector();
+                    detector = new (window as ScannerWindow).BarcodeDetector!();
                 }
                 console.log('✅ Native BarcodeDetector created');
             } catch (err) {
@@ -703,8 +682,8 @@ export const InventoryDashboard: React.FC = () => {
                     try {
                         // create ImageBitmap from canvas for detector (better performance)
                         const bitmap = await createImageBitmap(canvas);
-                        const barcodes = await detector.detect(bitmap as any);
-                        bitmap.close && bitmap.close();
+                        const barcodes = await detector.detect(bitmap);
+                        if (typeof bitmap.close === 'function') bitmap.close();
                         if (barcodes && barcodes.length > 0) {
                             for (const b of barcodes) {
                                 const raw = b.rawValue || (b.data) || '';
@@ -729,7 +708,7 @@ export const InventoryDashboard: React.FC = () => {
                         // The ZXing UMD exposes decodeFromCanvas via .decodeFromCanvas? We'll use decodeFromCanvas approach:
                         // Some versions provide: zxingReader.decodeFromCanvas(canvas)
                         // If not available, use decodeFromCanvas via BrowserMultiFormatReader.prototype.decodeFromCanvas
-                        const ZXingLib = (window as any).ZXing;
+                        const ZXingLib = (window as ScannerWindow).ZXing;
                         if (ZXingLib && zxingReader && typeof zxingReader.decodeFromCanvas === 'function') {
                             try {
                                 const result = zxingReader.decodeFromCanvas(canvas);
@@ -755,7 +734,7 @@ export const InventoryDashboard: React.FC = () => {
                                 // create ImageBitmap and call decode
                                 const bitmap = await createImageBitmap(canvas);
                                 const result = await zxingReader.decodeBitmap(bitmap);
-                                bitmap.close && bitmap.close();
+                                if (typeof bitmap.close === 'function') bitmap.close();
                                 if (result) {
                                     const raw = result.getText ? result.getText() : (result.text || result.rawValue || '');
                                     const candidate = cleanPotentialVIN(raw);
@@ -771,7 +750,7 @@ export const InventoryDashboard: React.FC = () => {
                         // As a last resort, attempt the commonly-available decodeFromCanvas async usage:
                         if (zxingReader && typeof zxingReader.decodeFromCanvas === 'function') {
                             try {
-                                const result = await new Promise<any>((resolve) => {
+                                const result = await new Promise<ZXingResult | null>((resolve) => {
                                     try {
                                         const r = zxingReader.decodeFromCanvas(canvas);
                                         resolve(r);
@@ -822,7 +801,9 @@ export const InventoryDashboard: React.FC = () => {
             isScanningRef.current = false;
             if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = null; }
             stopStream();
-        } catch (e) {}
+        } catch (error) {
+            console.warn('Unable to stop camera resources:', error);
+        }
 
         setIsCameraOpen(false);
         setIsCameraScanning(false);
@@ -867,9 +848,9 @@ export const InventoryDashboard: React.FC = () => {
                 duration: 5000,
             });
 
-        } catch (e: any) {
+        } catch (error: unknown) {
             setVinDecodeStatus('error');
-            const errorMessage = e.message || 'Failed to decode VIN';
+            const errorMessage = error instanceof Error ? error.message : 'Failed to decode VIN';
             setVinDecodeMessage(`Scanned: ${vin} - ${errorMessage}`);
             addForm.setValue('vin', vin);
             
@@ -890,7 +871,7 @@ export const InventoryDashboard: React.FC = () => {
             if (rafRef.current) cancelAnimationFrame(rafRef.current);
             stopStream();
             if (zxingReaderRef.current && typeof zxingReaderRef.current.reset === 'function') {
-                try { zxingReaderRef.current.reset(); } catch(e) {}
+                try { zxingReaderRef.current.reset(); } catch (error) { console.warn('ZXing cleanup failed:', error); }
             }
         };
     }, []);
@@ -921,7 +902,7 @@ export const InventoryDashboard: React.FC = () => {
     // CRUD OPERATIONS
     // ====================================================================
     
-    const fetchInventory = async () => {
+    const fetchInventory = useCallback(async () => {
         setIsLoading(true);
         try {
             if (!currentDealer) { setInventory([]); setIsLoading(false); return; }
@@ -964,11 +945,11 @@ export const InventoryDashboard: React.FC = () => {
         } finally {
             setIsLoading(false);
         }
-    };
+    }, [currentDealer, toast]);
 
     useEffect(() => {
         fetchInventory();
-    }, [currentDealer?.dealerId]);
+    }, [fetchInventory]);
 
     const onAddSubmit = async (values: InventoryFormValues) => {
         if (filesToUpload.length === 0) {
@@ -1003,7 +984,13 @@ export const InventoryDashboard: React.FC = () => {
                 updatedAt: new Date(),
             };
 
-            await setDoc(newDocRef, vehicleData);
+            const saveVehicle = httpsCallable(functions, 'saveInventoryVehicle');
+            await saveVehicle({
+                dealerId: currentDealer.dealerId,
+                vehicleId: docId,
+                create: true,
+                vehicle: vehicleData
+            });
 
             addForm.reset();
             setFilesToUpload([]);
@@ -1026,7 +1013,9 @@ export const InventoryDashboard: React.FC = () => {
         
         try {
             if (!currentDealer) throw new Error('No dealership selected');
-            const docRef = doc(db, 'dealers', currentDealer.dealerId, 'inventory', currentEditingVehicle.id);
+            const removedImageUrls = currentEditingVehicle.images.filter(
+                (url) => !existingImageUrls.includes(url)
+            );
             let finalImageUrls = existingImageUrls;
 
             if (filesToUpload.length > 0) {
@@ -1051,12 +1040,36 @@ export const InventoryDashboard: React.FC = () => {
                 updatedAt: new Date(),
             };
 
-            await updateDoc(docRef, vehicleData);
+            const saveVehicle = httpsCallable(functions, 'saveInventoryVehicle');
+            await saveVehicle({
+                dealerId: currentDealer.dealerId,
+                vehicleId: currentEditingVehicle.id,
+                create: false,
+                vehicle: vehicleData
+            });
+
+            const deleteR2Image = httpsCallable<
+                { dealerId: string; vehicleId: string; imageUrl: string },
+                { deleted: boolean; legacyImage: boolean }
+            >(functions, 'deleteR2VehicleImage');
+            const cleanupResults = await Promise.allSettled(removedImageUrls.map((imageUrl) =>
+                deleteR2Image({
+                    dealerId: currentDealer.dealerId,
+                    vehicleId: currentEditingVehicle.id,
+                    imageUrl
+                })
+            ));
+            const imageCleanupFailed = cleanupResults.some((result) => result.status === 'rejected');
             
             fetchInventory();
             setIsEditDialogOpen(false);
             setFilesToUpload([]);
-            toast({ title: "Updated! ✨", description: `${values.make} ${values.model} updated successfully.` });
+            toast({
+                title: "Updated! ✨",
+                description: imageCleanupFailed
+                    ? `${values.make} ${values.model} was updated, but one or more old image files could not be deleted from storage.`
+                    : `${values.make} ${values.model} updated successfully.`
+            });
         } catch (error) {
             console.error("Error updating vehicle:", error);
             toast({ title: "Error", description: "Failed to update vehicle.", variant: "destructive" });
@@ -1070,9 +1083,18 @@ export const InventoryDashboard: React.FC = () => {
         
         try {
             if (!currentDealer) throw new Error('No dealership selected');
-            await deleteDoc(doc(db, 'dealers', currentDealer.dealerId, 'inventory', vehicle.id));
+            const deleteVehicle = httpsCallable<
+                { dealerId: string; vehicleId: string },
+                { deleted: boolean; storageCleanupComplete: boolean }
+            >(functions, 'deleteInventoryVehicle');
+            const result = await deleteVehicle({ dealerId: currentDealer.dealerId, vehicleId: vehicle.id });
             fetchInventory();
-            toast({ title: "Deleted", description: `${vehicle.make} ${vehicle.model} removed.` });
+            toast({
+                title: "Deleted",
+                description: result.data.storageCleanupComplete
+                    ? `${vehicle.make} ${vehicle.model} removed.`
+                    : `${vehicle.make} ${vehicle.model} was removed, but some stored images could not be deleted.`
+            });
         } catch (error) {
             console.error("Error deleting:", error);
             toast({ title: "Error", description: "Failed to delete vehicle.", variant: "destructive" });
@@ -1129,7 +1151,7 @@ export const InventoryDashboard: React.FC = () => {
     const uploadDisabled = totalImages >= MAX_IMAGES;
 
     // Helper function to determine field styling based on value state
-    const getFieldClassName = (value: any, isRequired: boolean = true) => {
+    const getFieldClassName = (value: unknown, isRequired: boolean = true) => {
         if (!isRequired) return "";
         if (value && value !== "" && value !== 0) {
             return "border-l-4 border-l-emerald-500 bg-emerald-50/30 transition-all duration-200";
@@ -1746,6 +1768,7 @@ export const InventoryDashboard: React.FC = () => {
 
     return (
         <div className="container mx-auto p-4 md:p-8 space-y-8">
+            <DealerTools />
             <Tabs defaultValue="inventory" className="w-full">
                 <TabsList className="grid w-full max-w-md grid-cols-2 mb-8">
                     <TabsTrigger value="inventory" className="flex items-center gap-2">

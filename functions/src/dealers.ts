@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { getApps, initializeApp } from "firebase-admin/app";
-import { FieldValue, getFirestore } from "firebase-admin/firestore";
+import { FieldValue, getFirestore, type DocumentData } from "firebase-admin/firestore";
 import { HttpsError, onCall, onRequest, type CallableRequest } from "firebase-functions/v2/https";
 
 if (getApps().length === 0) initializeApp();
@@ -8,6 +8,8 @@ const db = getFirestore();
 
 type Role = "owner" | "admin" | "sales" | "inventory";
 const validRoles: Role[] = ["owner", "admin", "sales", "inventory"];
+const functionsBaseUrl = `https://us-central1-${process.env.GCLOUD_PROJECT || "savvy-dealer-platform"}.cloudfunctions.net`;
+const appBaseUrl = (process.env.APP_BASE_URL || "https://savvy-dealer-platform.netlify.app").replace(/\/$/, "");
 const clean = (value: unknown, max = 120) =>
   typeof value === "string" ? value.trim().slice(0, max) : "";
 
@@ -30,20 +32,32 @@ async function requireManager(dealerId: string, uid: string) {
 }
 
 /** Creates the dealer and its first owner membership atomically. */
-const createDealerHandler = async (request: CallableRequest<any>) => {
+const createDealerHandler = async (request: CallableRequest<Record<string, unknown>>) => {
   const user = requireUser(request);
   // Accept the field names used by both the registration page and older signup clients.
   const name = clean(request.data?.name ?? request.data?.dealerName ?? request.data?.dealershipName, 100);
-  const managerPhone = clean(request.data?.managerPhone ?? request.data?.contactPhone ?? request.data?.phone, 30);
+  const managerPhone = normalizePhone(request.data?.managerPhone ?? request.data?.contactPhone ?? request.data?.phone);
   const websiteUrl = clean(request.data?.websiteUrl, 500);
   const googleReviewUrl = clean(request.data?.googleReviewUrl, 500);
+  let websiteHost = "";
+  if (websiteUrl) {
+    try {
+      const parsed = new URL(websiteUrl);
+      if (parsed.protocol !== "https:" || !parsed.hostname) throw new Error("invalid URL");
+      websiteHost = parsed.hostname.toLowerCase().replace(/^www\./, "");
+    } catch {
+      throw new HttpsError("invalid-argument", "Dealership website must be a valid HTTPS URL.");
+    }
+  }
+  if (googleReviewUrl && !/^https:\/\//i.test(googleReviewUrl)) {
+    throw new HttpsError("invalid-argument", "Google review URL must use HTTPS.");
+  }
+  if (name.length < 2 || !managerPhone) {
+    throw new HttpsError("invalid-argument", "Dealership name and a valid contact phone are required.");
+  }
   // The request ID is an internal idempotency key, not a field the user should have to supply.
   const suppliedRequestId = clean(request.data?.requestId ?? request.data?.registrationRequestId, 80);
   const requestId = /^[A-Za-z0-9-]{16,80}$/.test(suppliedRequestId) ? suppliedRequestId : randomUUID();
-  if (googleReviewUrl && !/^https:\/\//i.test(googleReviewUrl)) throw new HttpsError("invalid-argument", "Google review URL must use HTTPS.");
-  if (name.length < 2) {
-    throw new HttpsError("invalid-argument", "Enter a dealership name to create the workspace.");
-  }
 
   // A retry after a network/lookup failure must return the original dealership,
   // not create a second dealership for the same registration attempt.
@@ -52,6 +66,14 @@ const createDealerHandler = async (request: CallableRequest<any>) => {
     const priorRequest = await transaction.get(requestRef);
     const priorDealerId = priorRequest.data()?.dealerId;
     if (priorRequest.exists && typeof priorDealerId === "string") return priorDealerId;
+
+    const hostRef = websiteHost ? db.doc(`website_host_index/${websiteHost}`) : null;
+    if (hostRef) {
+      const existingHost = await transaction.get(hostRef);
+      if (existingHost.exists) {
+        throw new HttpsError("already-exists", "This website domain is already connected to a dealership.");
+      }
+    }
 
     const dealerRef = db.collection("dealers").doc();
     const memberRef = dealerRef.collection("members").doc(user.uid);
@@ -62,6 +84,7 @@ const createDealerHandler = async (request: CallableRequest<any>) => {
       managerPhone,
       managerEmail: clean(user.token.email, 254).toLowerCase(),
       websiteUrl,
+      websiteHost,
       googleReviewUrl,
       createdBy: user.uid,
       createdAt: FieldValue.serverTimestamp(),
@@ -80,6 +103,7 @@ const createDealerHandler = async (request: CallableRequest<any>) => {
       actorUid: user.uid,
       createdAt: FieldValue.serverTimestamp()
     });
+    if (hostRef) transaction.create(hostRef, { host: websiteHost, dealerId: dealerRef.id });
     transaction.create(requestRef, {
       uid: user.uid,
       dealerId: dealerRef.id,
@@ -94,6 +118,47 @@ const createDealerHandler = async (request: CallableRequest<any>) => {
 export const registerDealership = onCall(createDealerHandler);
 export const createDealer = onCall(createDealerHandler);
 
+export const connectDealerWebsite = onCall(async (request) => {
+  const user = requireUser(request);
+  const dealerId = clean(request.data?.dealerId, 128);
+  const websiteUrl = clean(request.data?.websiteUrl, 500);
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) || !websiteUrl) {
+    throw new HttpsError("invalid-argument", "A dealership and HTTPS website URL are required.");
+  }
+  let websiteHost: string;
+  try {
+    const parsed = new URL(websiteUrl);
+    if (parsed.protocol !== "https:" || !parsed.hostname) throw new Error("invalid URL");
+    websiteHost = parsed.hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    throw new HttpsError("invalid-argument", "Dealership website must be a valid HTTPS URL.");
+  }
+  await requireManager(dealerId, user.uid);
+  const dealerRef = db.doc(`dealers/${dealerId}`);
+  const newHostRef = db.doc(`website_host_index/${websiteHost}`);
+  await db.runTransaction(async (transaction) => {
+    const dealerSnapshot = await transaction.get(dealerRef);
+    const newHost = await transaction.get(newHostRef);
+    if (!dealerSnapshot.exists || dealerSnapshot.data()?.status !== "active") {
+      throw new HttpsError("not-found", "Dealership not found.");
+    }
+    if (newHost.exists && newHost.data()?.dealerId !== dealerId) {
+      throw new HttpsError("already-exists", "This website domain is already connected to another dealership.");
+    }
+    const oldHost = clean(dealerSnapshot.data()?.websiteHost, 253).toLowerCase();
+    const oldHostRef = oldHost && oldHost !== websiteHost
+      ? db.doc(`website_host_index/${oldHost}`)
+      : null;
+    const oldHostSnapshot = oldHostRef ? await transaction.get(oldHostRef) : null;
+    if (oldHostRef && oldHostSnapshot?.exists && oldHostSnapshot.data()?.dealerId === dealerId) {
+      transaction.delete(oldHostRef);
+    }
+    transaction.set(newHostRef, { host: websiteHost, dealerId });
+    transaction.update(dealerRef, { websiteUrl, websiteHost, websiteUpdatedAt: FieldValue.serverTimestamp() });
+  });
+  return { websiteHost };
+});
+
 /** Issues a single-use, seven-day invitation. The raw token is returned once for delivery by a trusted email service. */
 export const inviteDealerMember = onCall(async (request) => {
   const user = requireUser(request);
@@ -107,9 +172,15 @@ export const inviteDealerMember = onCall(async (request) => {
   if (requestedRole === "owner" || (requestedRole === "admin" && callerRole !== "owner")) {
     throw new HttpsError("permission-denied", "Only an owner can invite an admin; ownership cannot be granted by invitation.");
   }
+  const dealerSnapshot = await db.doc(`dealers/${dealerId}`).get();
+  const dealer = dealerSnapshot.data();
+  if (!dealerSnapshot.exists || dealer?.status !== "active") {
+    throw new HttpsError("not-found", "Dealership not found.");
+  }
   const token = randomBytes(32).toString("base64url");
   const inviteId = hashToken(token);
-  await db.doc(`dealers/${dealerId}/invitations/${inviteId}`).create({
+  const invitationRef = db.doc(`dealers/${dealerId}/invitations/${inviteId}`);
+  await invitationRef.create({
     email,
     role: requestedRole,
     invitedBy: user.uid,
@@ -117,7 +188,16 @@ export const inviteDealerMember = onCall(async (request) => {
     expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
     acceptedAt: null
   });
-  return { token, dealerId, email, role: requestedRole, expiresInDays: 7 };
+  const invitationUrl = `${appBaseUrl}/admin/invite?dealerId=${encodeURIComponent(dealerId)}&token=${encodeURIComponent(token)}`;
+  try {
+    await sendDealerEmail(email, `Invitation to ${clean(dealer.name, 100)}`,
+      `You have been invited to join ${clean(dealer.name, 100)} as a ${requestedRole}. Accept this invitation within 7 days: ${invitationUrl}`);
+  } catch (error) {
+    await invitationRef.delete();
+    console.error("Dealership invitation delivery failed:", error instanceof Error ? error.message : "Unknown error");
+    throw new HttpsError("unavailable", "The invitation could not be emailed. Check the dealership email configuration and try again.");
+  }
+  return { sent: true, email, role: requestedRole, expiresInDays: 7 };
 });
 
 /** Accepts an invitation only when the signed-in, verified email matches. */
@@ -268,24 +348,41 @@ export const saveInventoryVehicle = onCall(async (request) => {
   const user = requireUser(request);
   const dealerId = clean(request.data?.dealerId, 128);
   const vehicleId = clean(request.data?.vehicleId, 128);
+  const create = request.data?.create === true;
   const data = request.data?.vehicle as Record<string, unknown> | undefined;
-  if (!dealerId || !data) throw new HttpsError("invalid-argument", "Dealership and vehicle details are required.");
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(vehicleId) || !data || typeof data !== "object" || Array.isArray(data)) {
+    throw new HttpsError("invalid-argument", "Dealership, vehicle ID, and vehicle details are required.");
+  }
   const member = await db.doc(`dealers/${dealerId}/members/${user.uid}`).get();
   if (!member.exists || member.data()?.active !== true || !["owner", "admin", "inventory"].includes(String(member.data()?.role))) {
     throw new HttpsError("permission-denied", "You do not have permission to manage this dealership's inventory.");
   }
   const vin = clean(data.vin, 17).toUpperCase();
   if (vin && !VIN_PATTERN.test(vin)) throw new HttpsError("invalid-argument", "VIN must contain 17 valid characters.");
+  const images = Array.isArray(data.images)
+    ? data.images.filter((image): image is string => typeof image === "string" && /^https:\/\//i.test(image)).slice(0, 10)
+    : [];
+  const features = Array.isArray(data.features)
+    ? data.features.filter((item): item is string => typeof item === "string").slice(0, 50)
+    : [];
+  const options = Array.isArray(data.options)
+    ? data.options.filter((item): item is string => typeof item === "string").slice(0, 50)
+    : [];
   const payload = {
     vin, year: Number(data.year), make: clean(data.make, 40), model: clean(data.model, 60),
     trim: clean(data.trim, 60), mileage: Number(data.mileage), price: Number(data.price),
     status: ["available", "pending", "sold"].includes(String(data.status)) ? data.status : "available",
-    color: clean(data.color, 40), description: clean(data.description, 1200),
+    color: clean(data.color, 40), exteriorColor: clean(data.exteriorColor, 40),
+    interiorColor: clean(data.interiorColor, 40), stockNumber: clean(data.stockNumber, 40),
+    condition: clean(data.condition, 40), isNew: data.isNew === true, isFeatured: data.isFeatured === true,
+    mpg: clean(data.mpg, 80), description: clean(data.description, 1200),
     bodyStyle: clean(data.bodyStyle, 80), engine: clean(data.engine, 100),
     transmission: clean(data.transmission, 80), drivetrain: clean(data.drivetrain, 60),
     fuelType: clean(data.fuelType, 60), vinSource: clean(data.vinSource, 40),
     vinCheckDigitValid: data.vinCheckDigitValid === true,
     decodedFields: Array.isArray(data.decodedFields) ? data.decodedFields.filter((field): field is string => typeof field === "string").slice(0, 20) : [],
+    images, features, options,
     updatedAt: FieldValue.serverTimestamp()
   };
   if (!payload.make || !payload.model || !Number.isInteger(payload.year) || payload.year < 1900 || payload.year > 2100 ||
@@ -296,20 +393,122 @@ export const saveInventoryVehicle = onCall(async (request) => {
   const target = vehicleId ? inventory.doc(vehicleId) : inventory.doc();
   await db.runTransaction(async (tx) => {
     const duplicateQuery = vin ? inventory.where("vin", "==", vin) : null;
-    const [existing, duplicates] = await Promise.all([
-      tx.get(target),
-      duplicateQuery ? tx.get(duplicateQuery) : Promise.resolve(null)
+    const vinIndex = vin ? db.doc(`dealers/${dealerId}/inventory_vin_index/${vin}`) : null;
+    const existingSnapshot = await tx.get(target);
+    const previousVin = existingSnapshot.exists ? clean(existingSnapshot.data()?.vin, 17).toUpperCase() : "";
+    const previousVinIndex = previousVin && previousVin !== vin
+      ? db.doc(`dealers/${dealerId}/inventory_vin_index/${previousVin}`)
+      : null;
+    const duplicates = duplicateQuery ? await tx.get(duplicateQuery) : null;
+    const [currentVinIndex, oldVinIndex] = await Promise.all([
+      vinIndex ? tx.get(vinIndex) : Promise.resolve(null),
+      previousVinIndex ? tx.get(previousVinIndex) : Promise.resolve(null)
     ]);
-    if (vehicleId && !existing.exists) throw new HttpsError("not-found", "This inventory record no longer exists.");
+    if (create && existingSnapshot.exists) throw new HttpsError("already-exists", "This inventory record already exists.");
+    if (!create && !existingSnapshot.exists) throw new HttpsError("not-found", "This inventory record no longer exists.");
+    if (currentVinIndex?.exists && currentVinIndex.data()?.vehicleId !== target.id) {
+      throw new HttpsError("already-exists", "This VIN is already listed in this dealership's inventory.");
+    }
     if (duplicates?.docs.some((item) => item.id !== target.id)) {
       throw new HttpsError("already-exists", "This VIN is already listed in this dealership's inventory.");
     }
-    const record = vehicleId
-      ? { ...payload }
-      : { ...payload, createdAt: FieldValue.serverTimestamp(), createdBy: user.uid };
-    tx.set(target, record, { merge: Boolean(vehicleId) });
+    const record = create
+      ? { ...payload, createdAt: FieldValue.serverTimestamp(), createdBy: user.uid }
+      : { ...payload };
+    if (previousVinIndex && oldVinIndex?.exists && oldVinIndex.data()?.vehicleId === target.id) {
+      tx.delete(previousVinIndex);
+    }
+    tx.set(target, record, { merge: !create });
+    if (vinIndex) tx.set(vinIndex, { vehicleId: target.id, updatedAt: FieldValue.serverTimestamp() });
   });
   return { vehicleId: target.id, saved: true };
+});
+
+export const deleteInventoryVehicle = onCall(async (request) => {
+  const user = requireUser(request);
+  const dealerId = clean(request.data?.dealerId, 128);
+  const vehicleId = clean(request.data?.vehicleId, 128);
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) || !/^[A-Za-z0-9_-]{1,128}$/.test(vehicleId)) {
+    throw new HttpsError("invalid-argument", "A valid dealership and vehicle are required.");
+  }
+  const member = await db.doc(`dealers/${dealerId}/members/${user.uid}`).get();
+  if (!member.exists || member.data()?.active !== true ||
+      !["owner", "admin", "inventory"].includes(String(member.data()?.role))) {
+    throw new HttpsError("permission-denied", "You do not have permission to manage this dealership's inventory.");
+  }
+  const vehicleRef = db.doc(`dealers/${dealerId}/inventory/${vehicleId}`);
+  let imageUrls: string[] = [];
+  await db.runTransaction(async (transaction) => {
+    const vehicle = await transaction.get(vehicleRef);
+    if (!vehicle.exists) throw new HttpsError("not-found", "This inventory record no longer exists.");
+    const data = vehicle.data() || {};
+    imageUrls = Array.isArray(data.images)
+      ? data.images.filter((image): image is string => typeof image === "string")
+      : [];
+    const vin = clean(data.vin, 17).toUpperCase();
+    const vinRef = vin ? db.doc(`dealers/${dealerId}/inventory_vin_index/${vin}`) : null;
+    const vinIndex = vinRef ? await transaction.get(vinRef) : null;
+    if (vinRef && vinIndex?.exists && vinIndex.data()?.vehicleId === vehicleId) transaction.delete(vinRef);
+    transaction.delete(vehicleRef);
+  });
+  const cleanup = await Promise.allSettled(imageUrls.map((imageUrl) =>
+    deleteR2ImageObject(dealerId, vehicleId, imageUrl)
+  ));
+  const storageCleanupComplete = cleanup.every((result) => result.status === "fulfilled");
+  if (!storageCleanupComplete) {
+    console.error(`Inventory vehicle ${vehicleId} deleted, but one or more R2 images could not be cleaned up.`);
+  }
+  return { deleted: true, storageCleanupComplete };
+});
+
+export const completeVehicleSale = onCall(async (request) => {
+  const user = requireUser(request);
+  const dealerId = clean(request.data?.dealerId, 128);
+  const vehicleId = clean(request.data?.vehicleId, 128);
+  const customerName = clean(request.data?.customerName, 120);
+  const customerPhone = normalizePhone(request.data?.customerPhone);
+  const requestFeedback = request.data?.requestFeedback === true;
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(vehicleId) || !customerName || !customerPhone) {
+    throw new HttpsError("invalid-argument", "A valid vehicle, customer name, and phone number are required.");
+  }
+  const member = await db.doc(`dealers/${dealerId}/members/${user.uid}`).get();
+  if (!member.exists || member.data()?.active !== true ||
+      !["owner", "admin", "sales"].includes(String(member.data()?.role))) {
+    throw new HttpsError("permission-denied", "You do not have permission to record a sale for this dealership.");
+  }
+  const vehicleRef = db.doc(`dealers/${dealerId}/inventory/${vehicleId}`);
+  const saleRef = db.collection(`dealers/${dealerId}/sold_vehicles`).doc();
+  await db.runTransaction(async (transaction) => {
+    const vehicle = await transaction.get(vehicleRef);
+    if (!vehicle.exists) throw new HttpsError("not-found", "This vehicle is no longer in inventory.");
+    const data = vehicle.data() || {};
+    const vin = clean(data.vin, 17).toUpperCase();
+    const vinRef = vin ? db.doc(`dealers/${dealerId}/inventory_vin_index/${vin}`) : null;
+    const vinIndex = vinRef ? await transaction.get(vinRef) : null;
+    transaction.create(saleRef, {
+      vehicleId,
+      customerName,
+      customerPhone,
+      requestFeedback,
+      feedbackSent: false,
+      vin: clean(data.vin, 17),
+      year: data.year || 0,
+      make: clean(data.make, 40),
+      model: clean(data.model, 60),
+      price: Number(data.price) || 0,
+      mileage: Number(data.mileage) || 0,
+      stockNumber: clean(data.stockNumber, 40),
+      dateSold: new Date().toISOString(),
+      createdAt: FieldValue.serverTimestamp(),
+      images: Array.isArray(data.images) ? data.images.slice(0, 10) : [],
+      isNew: data.isNew === true,
+      isFeatured: data.isFeatured === true
+    });
+    if (vinRef && vinIndex?.exists && vinIndex.data()?.vehicleId === vehicleId) transaction.delete(vinRef);
+    transaction.delete(vehicleRef);
+  });
+  return { saleId: saleRef.id };
 });
 
 
@@ -323,6 +522,103 @@ function sha256(value: string): string {
 function awsEncode(value: string): string {
   return encodeURIComponent(value).replace(/[!'()*]/g, (char) =>
     `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+function presignR2Request(
+  method: "PUT" | "DELETE",
+  objectKey: string,
+  config: { accountId: string; bucket: string; accessKeyId: string; secretAccessKey: string },
+  contentType?: string
+) {
+  const host = `${config.accountId}.r2.cloudflarestorage.com`;
+  const region = "auto";
+  const service = "s3";
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const scope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const credential = `${config.accessKeyId}/${scope}`;
+  const canonicalUri = `/${awsEncode(config.bucket)}/${objectKey.split("/").map(awsEncode).join("/")}`;
+  const signedHeaders = contentType ? "content-type;host" : "host";
+  const params: Array<[string, string]> = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    ["X-Amz-Credential", credential],
+    ["X-Amz-Date", amzDate],
+    ["X-Amz-Expires", "300"],
+    ["X-Amz-SignedHeaders", signedHeaders]
+  ];
+  const canonicalQuery = params
+    .map(([key, value]) => [awsEncode(key), awsEncode(value)] as [string, string])
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("&");
+  const canonicalHeaders = contentType
+    ? `content-type:${contentType}\nhost:${host}`
+    : `host:${host}`;
+  const canonicalRequest = [
+    method, canonicalUri, canonicalQuery, canonicalHeaders, "", signedHeaders, "UNSIGNED-PAYLOAD"
+  ].join("\n");
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256(canonicalRequest)].join("\n");
+  const dateKey = hmac(`AWS4${config.secretAccessKey}`, dateStamp);
+  const regionKey = hmac(dateKey, region);
+  const serviceKey = hmac(regionKey, service);
+  const signingKey = hmac(serviceKey, "aws4_request");
+  const signature = createHmac("sha256", signingKey).update(stringToSign, "utf8").digest("hex");
+  return `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+}
+
+function getR2Config() {
+  const config = {
+    accountId: process.env.R2_ACCOUNT_ID || "",
+    bucket: process.env.R2_BUCKET_NAME || "",
+    accessKeyId: process.env.R2_ACCESS_KEY_ID || "",
+    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY || "",
+    publicBaseUrl: (process.env.R2_PUBLIC_BASE_URL || "").replace(/\/$/, "")
+  };
+  if (!config.accountId || !config.bucket || !config.accessKeyId || !config.secretAccessKey ||
+      !/^https:\/\//i.test(config.publicBaseUrl)) {
+    throw new HttpsError("failed-precondition", "Cloudflare R2 storage is not configured on the server.");
+  }
+  return config;
+}
+
+async function deleteR2ImageObject(dealerId: string, vehicleId: string, imageUrl: string) {
+  const config = getR2Config();
+  let baseUrl: URL;
+  let sourceUrl: URL;
+  try {
+    baseUrl = new URL(config.publicBaseUrl);
+    sourceUrl = new URL(imageUrl);
+  } catch {
+    throw new HttpsError("invalid-argument", "The image URL is invalid.");
+  }
+  const basePath = baseUrl.pathname.replace(/\/+$/, "");
+  const objectPathPrefix = `${basePath}/`;
+  if (sourceUrl.origin !== baseUrl.origin || !sourceUrl.pathname.startsWith(objectPathPrefix)) {
+    return false;
+  }
+
+  let objectKey: string;
+  try {
+    objectKey = sourceUrl.pathname.slice(objectPathPrefix.length)
+      .split("/")
+      .map((segment) => decodeURIComponent(segment))
+      .join("/");
+  } catch {
+    throw new HttpsError("invalid-argument", "The image URL path is invalid.");
+  }
+  const expectedPrefix = `dealers/${dealerId}/vehicles/${vehicleId}/`;
+  if (!objectKey.startsWith(expectedPrefix) || objectKey.split("/").some((part) => part === "." || part === "..") ||
+      !/^[A-Za-z0-9-]+\.(?:jpg|png|webp|avif)$/i.test(objectKey.slice(expectedPrefix.length))) {
+    throw new HttpsError("permission-denied", "This image does not belong to the selected dealership and vehicle.");
+  }
+
+  const response = await fetch(presignR2Request("DELETE", objectKey, config), { method: "DELETE" });
+  if (!response.ok) {
+    console.error("R2 image deletion failed with status", response.status);
+    throw new HttpsError("unavailable", "The image could not be deleted from storage. Try again.");
+  }
+  return true;
 }
 
 
@@ -390,6 +686,54 @@ export const getPublicVehicle = onRequest({ cors: true, maxInstances: 20 }, asyn
   }
 });
 
+/** Resolves a public dealership from its custom domain so one storefront build can serve many dealers. */
+export const resolvePublicDealer = onRequest({ cors: true, maxInstances: 20 }, async (req, res) => {
+  res.set("Cache-Control", "public, max-age=60, s-maxage=60");
+  if (req.method !== "GET") { res.status(405).json({ error: "Method not allowed" }); return; }
+  const rawHost = clean(req.query.host, 253).toLowerCase().replace(/:\d+$/, "");
+  const host = rawHost.replace(/^www\./, "");
+  const isLocalHost = host === "localhost" || host === "127.0.0.1";
+  const isNetlifyHost = host.endsWith(".netlify.app") || host.endsWith(".netlify.live");
+  if (!host || (!isLocalHost && !/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host))) {
+    res.status(400).json({ error: "A valid dealership website host is required." });
+    return;
+  }
+  try {
+    const matches = await db.collection("dealers").where("websiteHost", "==", host).limit(2).get();
+    const activeDealers = matches.docs.filter((document) => document.data().status === "active");
+    if (activeDealers.length > 1) {
+      res.status(409).json({ error: "This domain is connected to multiple dealerships." });
+      return;
+    }
+    let dealerId = activeDealers[0]?.id || "";
+    let dealer: DocumentData | null = activeDealers[0]?.data() ?? null;
+    if (!dealerId && (isNetlifyHost || isLocalHost)) {
+      const fallbackDealerId = clean(req.query.dealerId, 128);
+      if (/^[A-Za-z0-9_-]{1,128}$/.test(fallbackDealerId)) {
+        const fallback = await db.doc(`dealers/${fallbackDealerId}`).get();
+        const fallbackDealer = fallback.data();
+        if (fallback.exists && fallbackDealer?.status === "active") {
+          dealerId = fallback.id;
+          dealer = fallbackDealer;
+        }
+      }
+    }
+    if (!dealerId || !dealer) {
+      res.status(404).json({ error: "No active dealership is connected to this domain." });
+      return;
+    }
+    res.status(200).json({
+      dealerId,
+      name: clean(dealer.name, 100),
+      phone: clean(dealer.managerPhone || dealer.phone, 40),
+      websiteUrl: clean(dealer.websiteUrl, 500)
+    });
+  } catch (error) {
+    console.error("Public dealership resolution failed:", error instanceof Error ? error.message : "Unknown error");
+    res.status(500).json({ error: "Unable to resolve this dealership website." });
+  }
+});
+
 
 
 function normalizePhone(value: unknown): string {
@@ -403,22 +747,28 @@ function escapeEmailHtml(value: unknown): string {
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   })[char] ?? char);
 }
-async function enforceNotificationLimit(dealerId: string, request: { ip?: string }) {
+export async function enforceRateLimit(
+  dealerId: string,
+  request: { ip?: string },
+  scope: string,
+  limit = 8
+) {
   const ip = request.ip || "unknown";
   const bucket = Math.floor(Date.now() / (15 * 60 * 1000));
-  const ref = db.doc(`dealers/${dealerId}/notification_rate_limits/${hashToken(ip)}`);
+  const ref = db.doc(`dealers/${dealerId}/request_rate_limits/${hashToken(`${scope}:${ip}`)}`);
   await db.runTransaction(async (transaction) => {
     const current = await transaction.get(ref);
     const currentBucket = Number(current.data()?.bucket || -1);
     const count = currentBucket === bucket ? Number(current.data()?.count || 0) : 0;
-    if (count >= 8) throw new HttpsError("resource-exhausted", "Too many notification attempts. Please try again later.");
+    if (count >= limit) throw new HttpsError("resource-exhausted", "Too many requests. Please try again later.");
     transaction.set(ref, { bucket, count: count + 1, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   });
 }
 async function getDealerManagerEmail(dealerId: string, dealer: Record<string, unknown>): Promise<string> {
   const direct = clean(dealer.managerEmail || dealer.ownerEmail, 254).toLowerCase();
   if (direct) return direct;
-  const owners = await db.collection(`dealers/${dealerId}/members`).where("role", "==", "owner").limit(1).get();
+  const owners = await db.collection(`dealers/${dealerId}/members`)
+    .where("role", "==", "owner").where("active", "==", true).limit(1).get();
   return clean(owners.docs[0]?.data()?.email, 254).toLowerCase();
 }
 async function sendDealerSms(to: string, message: string) {
@@ -444,79 +794,161 @@ async function sendDealerEmail(to: string, subject: string, textBody: string, ht
   if (!response.ok) throw new Error(`Resend delivery failed with status ${response.status}`);
 }
 
-/** Routes contact notifications to the selected dealership's own manager. */
-export const sendContactNotifications = onRequest({ cors: true, maxInstances: 20 }, async (req, res) => {
-  if (req.method !== "POST") { res.status(405).json({ error: "Method not allowed" }); return; }
-  const dealerId = clean(req.body?.dealerId, 128);
-  const name = clean(req.body?.name, 120);
-  const email = clean(req.body?.email, 254).toLowerCase();
-  const phone = normalizePhone(req.body?.phone);
-  const subject = clean(req.body?.subject, 160);
-  const message = clean(req.body?.message, 3000);
-  const preferredContact = clean(req.body?.preferredContact, 40).toLowerCase();
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) || !name || (!email && !phone) || !message) {
-    res.status(400).json({ error: "Name, contact details, and a message are required." }); return;
-  }
-  try {
-    const dealerSnapshot = await db.doc(`dealers/${dealerId}`).get();
-    const dealer = dealerSnapshot.data();
-    if (!dealerSnapshot.exists || dealer?.status !== "active") { res.status(404).json({ error: "Dealership not found." }); return; }
-    await enforceNotificationLimit(dealerId, req);
-    const managerPhone = normalizePhone(dealer.managerPhone);
-    const managerEmail = await getDealerManagerEmail(dealerId, dealer);
-    const dealerName = clean(dealer.name, 100);
-    const tasks: Promise<unknown>[] = [];
-    if (managerPhone) tasks.push(sendDealerSms(managerPhone,
-      `New contact request for ${dealerName}. Name: ${name}. Phone: ${phone || "Not provided"}. Email: ${email || "Not provided"}. Subject: ${subject || "General inquiry"}. Message: ${message}`));
-    if (managerEmail) tasks.push(sendDealerEmail(managerEmail, `New contact request — ${subject || "General inquiry"}`,
-      `New contact request for ${dealerName}. Name: ${name}. Email: ${email}. Phone: ${phone}. Subject: ${subject}. Preferred contact: ${preferredContact}. Message: ${message}`,
-      `<h2>New contact request</h2><p><b>Dealership:</b> ${escapeEmailHtml(dealerName)}</p><p><b>Name:</b> ${escapeEmailHtml(name)}</p><p><b>Email:</b> ${escapeEmailHtml(email)}</p><p><b>Phone:</b> ${escapeEmailHtml(phone)}</p><p><b>Subject:</b> ${escapeEmailHtml(subject)}</p><p><b>Message:</b><br>${escapeEmailHtml(message)}</p>`));
-    if (preferredContact === "text" && phone) tasks.push(sendDealerSms(phone, `Thanks ${name}. We received your message and the ${dealerName} team will follow up.`));
-    if (preferredContact === "email" && email) tasks.push(sendDealerEmail(email, `We received your message — ${dealerName}`,
-      `Hi ${name}, thank you for contacting ${dealerName}. We received your message and the team will follow up using your preferred contact method.`));
-    await Promise.all(tasks);
-    res.status(200).json({ success: true });
-  } catch (error) {
-    if (error instanceof HttpsError && error.code === "resource-exhausted") { res.status(429).json({ error: error.message }); return; }
-    console.error("Contact notification failed:", error instanceof Error ? error.message : "Unknown error");
-    res.status(502).json({ error: "Notifications could not be delivered. Your contact request remains saved." });
-  }
+/** Retired public endpoint; submissions must use the App Check-protected callable. */
+export const sendContactNotifications = onRequest({ cors: true }, async (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.status(410).json({ error: "This endpoint is retired. Submit contact requests through the dealership website." });
 });
 
-/** Sends only generic financing alerts; no applicant identity or financial data is sent by email/SMS. */
-export const sendFinancingNotifications = onRequest({ cors: true, maxInstances: 20 }, async (req, res) => {
-  if (req.method !== "POST") { res.status(405).json({ error: "Method not allowed" }); return; }
-  const dealerId = clean(req.body?.dealerId, 128);
-  const applicantPhone = normalizePhone(req.body?.mobilePhone);
-  const applicantEmail = clean(req.body?.email, 254).toLowerCase();
-  const textConsent = req.body?.textConsentAcknowledged === true;
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) || req.body?.consentAcknowledged !== true) {
-    res.status(400).json({ error: "Dealership and applicant consent are required." }); return;
+const creditApplicationFields = new Set([
+  "firstName", "middleName", "lastName", "address1", "address2", "city", "state", "zip",
+  "ssn", "dob", "dlNumber", "dlState", "dlExp", "mobilePhone", "homePhone", "email",
+  "residenceYears", "residenceMonths", "residenceType", "rentMortgage", "employer",
+  "employerType", "monthlyIncome", "occupation", "employerAddress1", "employerAddress2",
+  "employerCity", "employerState", "employerZip", "workPhone", "jobYears", "jobMonths",
+  "vehicleToFinance", "stockNumber", "year", "make", "model", "trim", "vin", "mileage",
+  "checkingAccount", "checkingAccountNumber", "checkingBankName", "checkingBankAddress1",
+  "checkingBankAddress2", "checkingBankCity", "checkingBankState", "checkingBankZip",
+  "checkingBankPhone", "savingsAccount", "savingsAccountNumber", "savingsBankName",
+  "savingsBankAddress1", "savingsBankAddress2", "savingsBankCity", "savingsBankState",
+  "savingsBankZip", "savingsBankPhone", "loanTerm", "amountRequired", "downpayment",
+  "additionalComments"
+]);
+
+/** Stores public credit applications server-side and never sends financial data to notification providers. */
+export const submitCreditApplication = onCall({ enforceAppCheck: true, maxInstances: 20 }, async (request) => {
+  const dealerId = clean(request.data?.dealerId, 128);
+  const application = request.data?.application;
+  const textConsent = request.data?.textConsentAcknowledged === true;
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) ||
+      request.data?.consentAcknowledged !== true ||
+      typeof request.data?.textConsentAcknowledged !== "boolean" ||
+      !application || typeof application !== "object" || Array.isArray(application)) {
+    throw new HttpsError("invalid-argument", "A valid dealership, application, and consent are required.");
   }
+
+  const submitted: Record<string, string> = {};
+  for (const [key, value] of Object.entries(application as Record<string, unknown>)) {
+    if (!creditApplicationFields.has(key) || typeof value !== "string") {
+      throw new HttpsError("invalid-argument", "The application contains unsupported fields.");
+    }
+    const maxLength = key === "additionalComments" ? 2000 : key === "email" ? 254 : 500;
+    if (value.length > maxLength) throw new HttpsError("invalid-argument", `The ${key} field is too long.`);
+    submitted[key] = value.trim();
+  }
+  for (const field of ["firstName", "lastName", "email", "mobilePhone", "ssn", "dob"]) {
+    if (!submitted[field]) throw new HttpsError("invalid-argument", "Complete all required application fields.");
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(submitted.email)) {
+    throw new HttpsError("invalid-argument", "Enter a valid email address.");
+  }
+
+  const dealerSnapshot = await db.doc(`dealers/${dealerId}`).get();
+  const dealer = dealerSnapshot.data();
+  if (!dealerSnapshot.exists || dealer?.status !== "active") {
+    throw new HttpsError("not-found", "Dealership not found.");
+  }
+  await enforceRateLimit(dealerId, { ip: request.rawRequest.ip }, "credit-application", 4);
+
+  const applicationRef = db.collection(`dealers/${dealerId}/creditApplications`).doc();
+  await applicationRef.create({
+    ...submitted,
+    hasCoBuyer: request.data?.hasCoBuyer === true,
+    consentAcknowledged: true,
+    textConsentAcknowledged: textConsent,
+    submittedAt: FieldValue.serverTimestamp(),
+    status: "new"
+  });
+
+  const dealerName = clean(dealer.name, 100);
+  const managerPhone = normalizePhone(dealer.managerPhone);
+  let managerEmail: string;
   try {
-    const dealerSnapshot = await db.doc(`dealers/${dealerId}`).get();
-    const dealer = dealerSnapshot.data();
-    if (!dealerSnapshot.exists || dealer?.status !== "active") { res.status(404).json({ error: "Dealership not found." }); return; }
-    await enforceNotificationLimit(dealerId, req);
-    const managerPhone = normalizePhone(dealer.managerPhone);
-    const managerEmail = clean(dealer.managerEmail || dealer.ownerEmail, 254).toLowerCase();
-    const dealerName = clean(dealer.name, 100);
-    const tasks: Promise<unknown>[] = [];
-    if (managerPhone) tasks.push(sendDealerSms(managerPhone,
-      `A financing application was submitted to ${dealerName}. Sign in to the secure dealership dashboard to review it.`));
-    if (managerEmail) tasks.push(sendDealerEmail(managerEmail, `New financing application — ${dealerName}`,
-      `A financing application was submitted to ${dealerName}. Sign in to the secure dealership dashboard to review it. This notification contains no applicant identity or financial information.`));
-    if (textConsent && applicantPhone) tasks.push(sendDealerSms(applicantPhone,
-      `Thank you. ${dealerName} received your financing application. The dealership team will contact you about next steps.`));
-    if (applicantEmail) tasks.push(sendDealerEmail(applicantEmail, `We received your financing application — ${dealerName}`,
-      `Thank you. ${dealerName} received your financing application. The dealership team will contact you about next steps. For your privacy, this email contains no copy of your application or sensitive identity or financial details.`));
-    await Promise.all(tasks);
-    res.status(200).json({ success: true });
+    managerEmail = await getDealerManagerEmail(dealerId, dealer);
   } catch (error) {
-    if (error instanceof HttpsError && error.code === "resource-exhausted") { res.status(429).json({ error: error.message }); return; }
-    console.error("Financing notification failed:", error instanceof Error ? error.message : "Unknown error");
-    res.status(502).json({ error: "Notifications could not be delivered. Your application remains saved securely." });
+    console.error("Financing application saved, but manager email lookup failed:", error instanceof Error ? error.message : "Unknown error");
+    return { applicationId: applicationRef.id, notificationsSent: false };
   }
+  const applicantPhone = normalizePhone(submitted.mobilePhone);
+  const applicantEmail = submitted.email.toLowerCase();
+  const tasks: Promise<unknown>[] = [];
+  if (managerPhone) tasks.push(sendDealerSms(managerPhone,
+    `A financing application was submitted to ${dealerName}. Sign in to the dealership dashboard to review it.`));
+  if (managerEmail) tasks.push(sendDealerEmail(managerEmail, `New financing application — ${dealerName}`,
+    `A financing application was submitted to ${dealerName}. Sign in to the secure dealership dashboard to review it. This notification contains no applicant identity or financial information.`));
+  if (textConsent && applicantPhone) tasks.push(sendDealerSms(applicantPhone,
+    `Thank you. ${dealerName} received your financing application. The dealership team will contact you about next steps.`));
+  if (applicantEmail) tasks.push(sendDealerEmail(applicantEmail, `We received your financing application — ${dealerName}`,
+    `Thank you. ${dealerName} received your financing application. The dealership team will contact you about next steps. This email contains no sensitive identity or financial details.`));
+  const deliveries = await Promise.all(tasks.map((task) => task.then(() => true, () => false)));
+  const failedDeliveries = deliveries.filter((sent) => !sent).length;
+  if (failedDeliveries) console.warn(`Financing application ${applicationRef.id} saved; ${failedDeliveries} notification(s) failed.`);
+  const hasManagerNotificationDestination = Boolean(managerPhone || managerEmail);
+  if (!hasManagerNotificationDestination) console.warn(`Financing application ${applicationRef.id} saved without a manager notification destination.`);
+  return { applicationId: applicationRef.id, notificationsSent: hasManagerNotificationDestination && failedDeliveries === 0 };
+});
+
+/** Persists contact requests server-side and applies abuse controls to public submissions. */
+export const submitContactRequest = onCall({ enforceAppCheck: true, maxInstances: 20 }, async (request) => {
+  const dealerId = clean(request.data?.dealerId, 128);
+  const name = clean(request.data?.name, 120);
+  const email = clean(request.data?.email, 254).toLowerCase();
+  const phone = normalizePhone(request.data?.phone);
+  const subject = clean(request.data?.subject, 160);
+  const message = clean(request.data?.message, 3000);
+  const preferredContact = clean(request.data?.preferredContact, 40).toLowerCase();
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) || name.length < 1 ||
+      (!email && !phone) || message.length < 1 ||
+      (preferredContact !== "text" && preferredContact !== "email" && preferredContact !== "phone" && preferredContact !== "")) {
+    throw new HttpsError("invalid-argument", "Name, contact details, and a message are required.");
+  }
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new HttpsError("invalid-argument", "Enter a valid email address.");
+  }
+  if (preferredContact === "text" && (!phone || request.data?.textConsentAcknowledged !== true)) {
+    throw new HttpsError("failed-precondition", "Text contact requires a phone number and explicit consent.");
+  }
+  if (preferredContact === "email" && !email) {
+    throw new HttpsError("failed-precondition", "Email contact requires an email address.");
+  }
+  const dealerSnapshot = await db.doc(`dealers/${dealerId}`).get();
+  const dealer = dealerSnapshot.data();
+  if (!dealerSnapshot.exists || dealer?.status !== "active") {
+    throw new HttpsError("not-found", "Dealership not found.");
+  }
+  await enforceRateLimit(dealerId, { ip: request.rawRequest.ip }, "contact-request", 6);
+  const submissionRef = db.collection(`dealers/${dealerId}/contact_submissions`).doc();
+  await submissionRef.create({
+    name, email, phone, subject, message, preferredContact,
+    submittedAt: FieldValue.serverTimestamp(), status: "new"
+  });
+
+  const managerPhone = normalizePhone(dealer.managerPhone);
+  let managerEmail: string;
+  try {
+    managerEmail = await getDealerManagerEmail(dealerId, dealer);
+  } catch (error) {
+    console.error("Contact request saved, but manager email lookup failed:", error instanceof Error ? error.message : "Unknown error");
+    return { submissionId: submissionRef.id, notificationsSent: false };
+  }
+  const dealerName = clean(dealer.name, 100);
+  const tasks: Promise<unknown>[] = [];
+  if (managerPhone) tasks.push(sendDealerSms(managerPhone,
+    `New contact request for ${dealerName}. Name: ${name}. Phone: ${phone || "Not provided"}. Email: ${email || "Not provided"}. Subject: ${subject || "General inquiry"}. Message: ${message}`));
+  if (managerEmail) tasks.push(sendDealerEmail(managerEmail, `New contact request — ${subject || "General inquiry"}`,
+    `New contact request for ${dealerName}. Name: ${name}. Email: ${email}. Phone: ${phone}. Subject: ${subject}. Preferred contact: ${preferredContact}. Message: ${message}`,
+    `<h2>New contact request</h2><p><b>Dealership:</b> ${escapeEmailHtml(dealerName)}</p><p><b>Name:</b> ${escapeEmailHtml(name)}</p><p><b>Email:</b> ${escapeEmailHtml(email)}</p><p><b>Phone:</b> ${escapeEmailHtml(phone)}</p><p><b>Subject:</b> ${escapeEmailHtml(subject)}</p><p><b>Message:</b><br>${escapeEmailHtml(message)}</p>`));
+  if (preferredContact === "text" && phone) tasks.push(sendDealerSms(phone,
+    `Thanks ${name}. We received your message and the ${dealerName} team will follow up.`));
+  if (preferredContact === "email" && email) tasks.push(sendDealerEmail(email, `We received your message — ${dealerName}`,
+    `Hi ${name}, thank you for contacting ${dealerName}. We received your message and the team will follow up using your preferred contact method.`));
+  const deliveries = await Promise.all(tasks.map((task) => task.then(() => true, () => false)));
+  const hasManagerNotificationDestination = Boolean(managerPhone || managerEmail);
+  if (!hasManagerNotificationDestination) console.warn(`Contact request ${submissionRef.id} saved without a manager notification destination.`);
+  return {
+    submissionId: submissionRef.id,
+    notificationsSent: hasManagerNotificationDestination && deliveries.every(Boolean)
+  };
 });
 
 /** Public feedback lookup returns only the sale details needed to render the feedback page. */
@@ -529,11 +961,18 @@ export const getFeedbackDetails = onRequest({ cors: true, maxInstances: 20 }, as
     const dealerRef = db.doc(`dealers/${dealerId}`);
     const dealer = await dealerRef.get();
     if (!dealer.exists || dealer.data()?.status !== "active") { res.status(404).json({ error: "Dealership not found." }); return; }
+    await enforceRateLimit(dealerId, req, "feedback", 20);
     const matches = await dealerRef.collection("sold_vehicles").where("feedbackToken", "==", token).limit(1).get();
     if (matches.empty) { res.status(404).json({ error: "This feedback link is invalid or expired." }); return; }
     const sale = matches.docs[0];
     const data = sale.data();
+    if (data.feedbackTokenVersion !== 2) { res.status(404).json({ error: "This feedback link is invalid or expired." }); return; }
     if (data.feedbackSubmitted === true) { res.status(409).json({ error: "Feedback has already been submitted." }); return; }
+    if (data.feedbackExpiresAt?.toDate?.() instanceof Date &&
+        data.feedbackExpiresAt.toDate().getTime() <= Date.now()) {
+      res.status(404).json({ error: "This feedback link has expired." });
+      return;
+    }
     res.set("Cache-Control", "no-store");
     res.status(200).json({
       saleId: sale.id,
@@ -542,6 +981,7 @@ export const getFeedbackDetails = onRequest({ cors: true, maxInstances: 20 }, as
       vehicle: [data.year, data.make, data.model].filter(Boolean).join(" ")
     });
   } catch (error) {
+    if (error instanceof HttpsError && error.code === "resource-exhausted") { res.status(429).json({ error: error.message }); return; }
     console.error("Feedback lookup failed:", error instanceof Error ? error.message : "Unknown error");
     res.status(500).json({ error: "Unable to load this feedback form." });
   }
@@ -566,10 +1006,13 @@ export const submitCustomerFeedback = onRequest({ cors: true, maxInstances: 20 }
     const saleRef = dealerRef.collection("sold_vehicles").doc(saleId);
     const [dealer, sale] = await Promise.all([dealerRef.get(), saleRef.get()]);
     if (!dealer.exists || dealer.data()?.status !== "active" || !sale.exists ||
-        sale.data()?.feedbackToken !== token) {
+        sale.data()?.feedbackTokenVersion !== 2 || sale.data()?.feedbackToken !== token ||
+        (sale.data()?.feedbackExpiresAt?.toDate?.() instanceof Date &&
+          sale.data()?.feedbackExpiresAt.toDate().getTime() <= Date.now())) {
       res.status(404).json({ error: "This feedback link is invalid or expired." });
       return;
     }
+    await enforceRateLimit(dealerId, req, "feedback", 20);
     const saleData = sale.data() || {};
     if (saleData.feedbackSubmitted === true) {
       res.status(409).json({ error: "Feedback has already been submitted." });
@@ -578,7 +1021,8 @@ export const submitCustomerFeedback = onRequest({ cors: true, maxInstances: 20 }
     await db.runTransaction(async (transaction) => {
       const current = await transaction.get(saleRef);
       const currentData = current.data();
-      if (!current.exists || currentData?.feedbackToken !== token || currentData.feedbackSubmitted === true) {
+      if (!current.exists || currentData?.feedbackTokenVersion !== 2 ||
+          currentData?.feedbackToken !== token || currentData.feedbackSubmitted === true) {
         throw new Error("FEEDBACK_ALREADY_SUBMITTED");
       }
       transaction.update(saleRef, {
@@ -586,7 +1030,7 @@ export const submitCustomerFeedback = onRequest({ cors: true, maxInstances: 20 }
         feedbackSentiment: sentiment,
         feedbackText: sentiment === "positive" ? "" : feedbackText,
         feedbackSubmittedAt: FieldValue.serverTimestamp(),
-        status: sentiment === "positive" ? "google_redirected" : "needs_followup"
+        status: sentiment === "negative" ? "needs_followup" : "feedback_submitted"
       });
     });
 
@@ -629,6 +1073,7 @@ export const submitCustomerFeedback = onRequest({ cors: true, maxInstances: 20 }
     res.set("Cache-Control", "no-store");
     res.status(200).json({ success: true, smsSent });
   } catch (error) {
+    if (error instanceof HttpsError && error.code === "resource-exhausted") { res.status(429).json({ error: error.message }); return; }
     if (error instanceof Error && error.message === "FEEDBACK_ALREADY_SUBMITTED") {
       res.status(409).json({ error: "Feedback has already been submitted." });
       return;
@@ -656,54 +1101,34 @@ export const createR2VehicleUpload = onCall({ timeoutSeconds: 15 }, async (reque
     throw new HttpsError("permission-denied", "You do not have permission to upload images for this dealership.");
   }
 
-  const accountId = process.env.R2_ACCOUNT_ID || "";
-  const bucket = process.env.R2_BUCKET_NAME || "";
-  const accessKeyId = process.env.R2_ACCESS_KEY_ID || "";
-  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY || "";
-  const publicBaseUrl = (process.env.R2_PUBLIC_BASE_URL || "").replace(/\/$/, "");
-  if (!accountId || !bucket || !accessKeyId || !secretAccessKey || !/^https:\/\//i.test(publicBaseUrl)) {
-    throw new HttpsError("failed-precondition", "Cloudflare R2 storage is not configured on the server.");
-  }
-
+  const config = getR2Config();
   const extensionByType: Record<string, string> = {
     "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/avif": "avif"
   };
   const objectKey = `dealers/${dealerId}/vehicles/${vehicleId}/${randomUUID()}.${extensionByType[contentType]}`;
-  const host = `${accountId}.r2.cloudflarestorage.com`;
-  const region = "auto";
-  const service = "s3";
-  const now = new Date();
-  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
-  const dateStamp = amzDate.slice(0, 8);
-  const scope = `${dateStamp}/${region}/${service}/aws4_request`;
-  const credential = `${accessKeyId}/${scope}`;
-  const canonicalUri = `/${awsEncode(bucket)}/${objectKey.split("/").map(awsEncode).join("/")}`;
-  const params: Array<[string, string]> = [
-    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
-    ["X-Amz-Credential", credential],
-    ["X-Amz-Date", amzDate],
-    ["X-Amz-Expires", "300"],
-    ["X-Amz-SignedHeaders", "content-type;host"]
-  ];
-  const canonicalQuery = params
-    .map(([key, value]) => [awsEncode(key), awsEncode(value)] as [string, string])
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([key, value]) => `${key}=${value}`)
-    .join("&");
-  const canonicalRequest = [
-    "PUT", canonicalUri, canonicalQuery, `content-type:${contentType}`, `host:${host}`, "", "content-type;host", "UNSIGNED-PAYLOAD"
-  ].join("\n");
-  const stringToSign = [
-    "AWS4-HMAC-SHA256", amzDate, scope, sha256(canonicalRequest)
-  ].join("\n");
-  const dateKey = hmac(`AWS4${secretAccessKey}`, dateStamp);
-  const regionKey = hmac(dateKey, region);
-  const serviceKey = hmac(regionKey, service);
-  const signingKey = hmac(serviceKey, "aws4_request");
-  const signature = createHmac("sha256", signingKey).update(stringToSign, "utf8").digest("hex");
-  const uploadUrl = `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
-  const publicUrl = `${publicBaseUrl}/${objectKey.split("/").map(awsEncode).join("/")}`;
+  const uploadUrl = presignR2Request("PUT", objectKey, config, contentType);
+  const publicUrl = `${config.publicBaseUrl}/${objectKey.split("/").map(awsEncode).join("/")}`;
   return { uploadUrl, publicUrl, objectKey, expiresIn: 300, contentType };
+});
+
+/** Removes one R2 image only when it belongs to the caller's dealership and vehicle. */
+export const deleteR2VehicleImage = onCall({ timeoutSeconds: 15 }, async (request) => {
+  const user = requireUser(request);
+  const dealerId = clean(request.data?.dealerId, 128);
+  const vehicleId = clean(request.data?.vehicleId, 128);
+  const imageUrl = clean(request.data?.imageUrl, 2048);
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(vehicleId) || !imageUrl) {
+    throw new HttpsError("invalid-argument", "A valid dealership, vehicle, and image URL are required.");
+  }
+  const member = await db.doc(`dealers/${dealerId}/members/${user.uid}`).get();
+  if (!member.exists || member.data()?.active !== true ||
+      !["owner", "admin", "inventory"].includes(String(member.data()?.role))) {
+    throw new HttpsError("permission-denied", "You do not have permission to delete images for this dealership.");
+  }
+
+  const deleted = await deleteR2ImageObject(dealerId, vehicleId, imageUrl);
+  return { deleted, legacyImage: !deleted };
 });
 
 /** Creates or rotates a private, dealer-specific Meta catalog feed URL. The raw token is returned once. */
@@ -717,7 +1142,7 @@ export const createMetaInventoryFeed = onCall(async (request) => {
     metaFeedTokenHash: hashToken(token),
     metaFeedUpdatedAt: FieldValue.serverTimestamp()
   });
-  const url = `https://us-central1-savvy-dealer-platform.cloudfunctions.net/metaInventoryFeed?dealerId=${encodeURIComponent(dealerId)}&token=${encodeURIComponent(token)}`;
+  const url = `${functionsBaseUrl}/metaInventoryFeed?dealerId=${encodeURIComponent(dealerId)}&token=${encodeURIComponent(token)}`;
   return { url, rotated: true };
 });
 
@@ -825,9 +1250,9 @@ export const metaInventoryFeed = onRequest({ cors: false, maxInstances: 10 }, as
       ].filter(Boolean).join("");
       return [`<listing>${fields}</listing>`];
     });
-    const xml = `<?xml version="1.0" encoding="UTF-8"?><listings><title>${xmlEscape(dealerName)} Vehicle Inventory</title><link rel="self" href="https://us-central1-savvy-dealer-platform.cloudfunctions.net/metaInventoryFeed"/></listings>`;
-    const output = xml.replace("</listings>", `${listings.join("")}</listings>`);
-    res.status(200).send(output);
+    const feedUrl = new URL(req.originalUrl, functionsBaseUrl).toString();
+    const xml = `<?xml version="1.0" encoding="UTF-8"?><listings><title>${xmlEscape(dealerName)} Vehicle Inventory</title><link rel="self" href="${xmlEscape(feedUrl)}"/>${listings.join("")}</listings>`;
+    res.status(200).send(xml);
   } catch (error) {
     console.error("Meta inventory feed error", error);
     res.status(500).send('<?xml version="1.0" encoding="UTF-8"?><error>Feed temporarily unavailable</error>');

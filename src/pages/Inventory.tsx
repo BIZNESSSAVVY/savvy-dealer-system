@@ -1,6 +1,6 @@
 // src/pages/Inventory.tsx
 
-import { Component, ReactNode, useState, useEffect } from "react";
+import { Component, ErrorInfo, ReactNode, useState, useEffect } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { Search, Filter, Grid, List } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -9,18 +9,18 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Card, CardContent } from "@/components/ui/card";
 import VehicleCard from "@/components/VehicleCard";
 import { Vehicle } from "@/types/vehicle";
-import { PUBLIC_DEALER_ID } from "@/lib/dealerConfig";
+import { usePublicDealer } from "@/contexts/PublicDealerContext";
 import { listPublicVehicles } from "@/lib/publicInventory";
 
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; error: string | null }> {
   state = { hasError: false, error: null };
 
-  static getDerivedStateFromError(error: any) {
+  static getDerivedStateFromError(error: Error) {
     return { hasError: true, error: error.message || "Unknown error" };
   }
 
-  componentDidCatch(error: Error, errorInfo: any) {
+  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error("ErrorBoundary caught an error:", error, errorInfo);
   }
 
@@ -39,6 +39,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
 }
 
 const Inventory = () => {
+  const { dealerId: publicDealerId, loading: dealerLoading } = usePublicDealer();
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   
@@ -54,14 +55,15 @@ const Inventory = () => {
 
   useEffect(() => {
     let active = true;
+    if (dealerLoading) return () => { active = false; };
     setLoading(true);
     setError(null);
-    if (!PUBLIC_DEALER_ID) {
+    if (!publicDealerId) {
       setError("This dealership website has not been configured yet.");
       setLoading(false);
       return () => { active = false; };
     }
-    listPublicVehicles(PUBLIC_DEALER_ID).then((records) => {
+    listPublicVehicles(publicDealerId).then((records) => {
       if (!active) return;
       const vehicleList: Vehicle[] = records.map((data) => ({
         ...data,
@@ -82,7 +84,7 @@ const Inventory = () => {
       setLoading(false);
     });
     return () => { active = false; };
-  }, []);
+  }, [publicDealerId, dealerLoading]);
 
   const makes = Array.from(new Set(vehicles.map((v) => v.make))).sort();
 

@@ -21,7 +21,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 
 // FIREBASE IMPORTS
-import { auth, db } from '@/firebaseConfig';
+import { auth, db, functionsBaseUrl } from '@/firebaseConfig';
 import { useDealer } from '@/contexts/DealerContext';
 import { collection, getDocs, query, orderBy } from 'firebase/firestore';
 
@@ -203,7 +203,7 @@ export const CustomerInteractionDashboard: React.FC = () => {
         if (!currentDealer) return;
         const idToken = await auth.currentUser?.getIdToken();
         if (!idToken) throw new Error("Your session has expired. Please sign in again.");
-        const response = await fetch("https://us-central1-savvy-ds-49b12.cloudfunctions.net/sendReviewLink", {
+        const response = await fetch(`${functionsBaseUrl}/sendReviewLink`, {
             method: "POST",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
             body: JSON.stringify({ dealerId: currentDealer.dealerId, soldVehicleId: sale.id })

@@ -1,4 +1,4 @@
-const FUNCTIONS_BASE_URL = "https://us-central1-savvy-ds-49b12.cloudfunctions.net";
+import { functionsBaseUrl } from "@/firebaseConfig";
 
 export interface FeedbackDetails {
   saleId: string;
@@ -16,7 +16,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function getFeedbackDetails(dealerId: string, token: string): Promise<FeedbackDetails> {
   const query = new URLSearchParams({ dealerId, token });
-  return request<FeedbackDetails>(`${FUNCTIONS_BASE_URL}/getFeedbackDetails?${query}`);
+  return request<FeedbackDetails>(`${functionsBaseUrl}/getFeedbackDetails?${query}`);
 }
 
 export function submitCustomerFeedback(input: {
@@ -26,7 +26,7 @@ export function submitCustomerFeedback(input: {
   sentiment: "positive" | "neutral" | "negative";
   feedbackText: string;
 }): Promise<{ success: boolean; smsSent: boolean }> {
-  return request<{ success: boolean; smsSent: boolean }>(`${FUNCTIONS_BASE_URL}/submitCustomerFeedback`, {
+  return request<{ success: boolean; smsSent: boolean }>(`${functionsBaseUrl}/submitCustomerFeedback`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input)

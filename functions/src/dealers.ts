@@ -8,8 +8,8 @@ const db = getFirestore();
 
 type Role = "owner" | "admin" | "sales" | "inventory";
 const validRoles: Role[] = ["owner", "admin", "sales", "inventory"];
-const functionsBaseUrl = `https://us-central1-${process.env.GCLOUD_PROJECT || "savvy-ds-49b12"}.cloudfunctions.net`;
-const appBaseUrl = (process.env.APP_BASE_URL || "https://savvy-dealer-system.netlify.app").replace(/\/$/, "");
+const functionsBaseUrl = `https://us-central1-${process.env.GCLOUD_PROJECT || "savvy-dealer-platform"}.cloudfunctions.net`;
+const appBaseUrl = (process.env.APP_BASE_URL || "https://savvy-dealer-platform.netlify.app").replace(/\/$/, "");
 const clean = (value: unknown, max = 120) =>
   typeof value === "string" ? value.trim().slice(0, max) : "";
 
@@ -437,16 +437,28 @@ export const deleteInventoryVehicle = onCall(async (request) => {
     throw new HttpsError("permission-denied", "You do not have permission to manage this dealership's inventory.");
   }
   const vehicleRef = db.doc(`dealers/${dealerId}/inventory/${vehicleId}`);
+  let imageUrls: string[] = [];
   await db.runTransaction(async (transaction) => {
     const vehicle = await transaction.get(vehicleRef);
     if (!vehicle.exists) throw new HttpsError("not-found", "This inventory record no longer exists.");
-    const vin = clean(vehicle.data()?.vin, 17).toUpperCase();
+    const data = vehicle.data() || {};
+    imageUrls = Array.isArray(data.images)
+      ? data.images.filter((image): image is string => typeof image === "string")
+      : [];
+    const vin = clean(data.vin, 17).toUpperCase();
     const vinRef = vin ? db.doc(`dealers/${dealerId}/inventory_vin_index/${vin}`) : null;
     const vinIndex = vinRef ? await transaction.get(vinRef) : null;
     if (vinRef && vinIndex?.exists && vinIndex.data()?.vehicleId === vehicleId) transaction.delete(vinRef);
     transaction.delete(vehicleRef);
   });
-  return { deleted: true };
+  const cleanup = await Promise.allSettled(imageUrls.map((imageUrl) =>
+    deleteR2ImageObject(dealerId, vehicleId, imageUrl)
+  ));
+  const storageCleanupComplete = cleanup.every((result) => result.status === "fulfilled");
+  if (!storageCleanupComplete) {
+    console.error(`Inventory vehicle ${vehicleId} deleted, but one or more R2 images could not be cleaned up.`);
+  }
+  return { deleted: true, storageCleanupComplete };
 });
 
 export const completeVehicleSale = onCall(async (request) => {
@@ -510,6 +522,103 @@ function sha256(value: string): string {
 function awsEncode(value: string): string {
   return encodeURIComponent(value).replace(/[!'()*]/g, (char) =>
     `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+function presignR2Request(
+  method: "PUT" | "DELETE",
+  objectKey: string,
+  config: { accountId: string; bucket: string; accessKeyId: string; secretAccessKey: string },
+  contentType?: string
+) {
+  const host = `${config.accountId}.r2.cloudflarestorage.com`;
+  const region = "auto";
+  const service = "s3";
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const scope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const credential = `${config.accessKeyId}/${scope}`;
+  const canonicalUri = `/${awsEncode(config.bucket)}/${objectKey.split("/").map(awsEncode).join("/")}`;
+  const signedHeaders = contentType ? "content-type;host" : "host";
+  const params: Array<[string, string]> = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    ["X-Amz-Credential", credential],
+    ["X-Amz-Date", amzDate],
+    ["X-Amz-Expires", "300"],
+    ["X-Amz-SignedHeaders", signedHeaders]
+  ];
+  const canonicalQuery = params
+    .map(([key, value]) => [awsEncode(key), awsEncode(value)] as [string, string])
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("&");
+  const canonicalHeaders = contentType
+    ? `content-type:${contentType}\nhost:${host}`
+    : `host:${host}`;
+  const canonicalRequest = [
+    method, canonicalUri, canonicalQuery, canonicalHeaders, "", signedHeaders, "UNSIGNED-PAYLOAD"
+  ].join("\n");
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256(canonicalRequest)].join("\n");
+  const dateKey = hmac(`AWS4${config.secretAccessKey}`, dateStamp);
+  const regionKey = hmac(dateKey, region);
+  const serviceKey = hmac(regionKey, service);
+  const signingKey = hmac(serviceKey, "aws4_request");
+  const signature = createHmac("sha256", signingKey).update(stringToSign, "utf8").digest("hex");
+  return `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+}
+
+function getR2Config() {
+  const config = {
+    accountId: process.env.R2_ACCOUNT_ID || "",
+    bucket: process.env.R2_BUCKET_NAME || "",
+    accessKeyId: process.env.R2_ACCESS_KEY_ID || "",
+    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY || "",
+    publicBaseUrl: (process.env.R2_PUBLIC_BASE_URL || "").replace(/\/$/, "")
+  };
+  if (!config.accountId || !config.bucket || !config.accessKeyId || !config.secretAccessKey ||
+      !/^https:\/\//i.test(config.publicBaseUrl)) {
+    throw new HttpsError("failed-precondition", "Cloudflare R2 storage is not configured on the server.");
+  }
+  return config;
+}
+
+async function deleteR2ImageObject(dealerId: string, vehicleId: string, imageUrl: string) {
+  const config = getR2Config();
+  let baseUrl: URL;
+  let sourceUrl: URL;
+  try {
+    baseUrl = new URL(config.publicBaseUrl);
+    sourceUrl = new URL(imageUrl);
+  } catch {
+    throw new HttpsError("invalid-argument", "The image URL is invalid.");
+  }
+  const basePath = baseUrl.pathname.replace(/\/+$/, "");
+  const objectPathPrefix = `${basePath}/`;
+  if (sourceUrl.origin !== baseUrl.origin || !sourceUrl.pathname.startsWith(objectPathPrefix)) {
+    return false;
+  }
+
+  let objectKey: string;
+  try {
+    objectKey = sourceUrl.pathname.slice(objectPathPrefix.length)
+      .split("/")
+      .map((segment) => decodeURIComponent(segment))
+      .join("/");
+  } catch {
+    throw new HttpsError("invalid-argument", "The image URL path is invalid.");
+  }
+  const expectedPrefix = `dealers/${dealerId}/vehicles/${vehicleId}/`;
+  if (!objectKey.startsWith(expectedPrefix) || objectKey.split("/").some((part) => part === "." || part === "..") ||
+      !/^[A-Za-z0-9-]+\.(?:jpg|png|webp|avif)$/i.test(objectKey.slice(expectedPrefix.length))) {
+    throw new HttpsError("permission-denied", "This image does not belong to the selected dealership and vehicle.");
+  }
+
+  const response = await fetch(presignR2Request("DELETE", objectKey, config), { method: "DELETE" });
+  if (!response.ok) {
+    console.error("R2 image deletion failed with status", response.status);
+    throw new HttpsError("unavailable", "The image could not be deleted from storage. Try again.");
+  }
+  return true;
 }
 
 
@@ -992,54 +1101,34 @@ export const createR2VehicleUpload = onCall({ timeoutSeconds: 15 }, async (reque
     throw new HttpsError("permission-denied", "You do not have permission to upload images for this dealership.");
   }
 
-  const accountId = process.env.R2_ACCOUNT_ID || "";
-  const bucket = process.env.R2_BUCKET_NAME || "";
-  const accessKeyId = process.env.R2_ACCESS_KEY_ID || "";
-  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY || "";
-  const publicBaseUrl = (process.env.R2_PUBLIC_BASE_URL || "").replace(/\/$/, "");
-  if (!accountId || !bucket || !accessKeyId || !secretAccessKey || !/^https:\/\//i.test(publicBaseUrl)) {
-    throw new HttpsError("failed-precondition", "Cloudflare R2 storage is not configured on the server.");
-  }
-
+  const config = getR2Config();
   const extensionByType: Record<string, string> = {
     "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/avif": "avif"
   };
   const objectKey = `dealers/${dealerId}/vehicles/${vehicleId}/${randomUUID()}.${extensionByType[contentType]}`;
-  const host = `${accountId}.r2.cloudflarestorage.com`;
-  const region = "auto";
-  const service = "s3";
-  const now = new Date();
-  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
-  const dateStamp = amzDate.slice(0, 8);
-  const scope = `${dateStamp}/${region}/${service}/aws4_request`;
-  const credential = `${accessKeyId}/${scope}`;
-  const canonicalUri = `/${awsEncode(bucket)}/${objectKey.split("/").map(awsEncode).join("/")}`;
-  const params: Array<[string, string]> = [
-    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
-    ["X-Amz-Credential", credential],
-    ["X-Amz-Date", amzDate],
-    ["X-Amz-Expires", "300"],
-    ["X-Amz-SignedHeaders", "content-type;host"]
-  ];
-  const canonicalQuery = params
-    .map(([key, value]) => [awsEncode(key), awsEncode(value)] as [string, string])
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([key, value]) => `${key}=${value}`)
-    .join("&");
-  const canonicalRequest = [
-    "PUT", canonicalUri, canonicalQuery, `content-type:${contentType}`, `host:${host}`, "", "content-type;host", "UNSIGNED-PAYLOAD"
-  ].join("\n");
-  const stringToSign = [
-    "AWS4-HMAC-SHA256", amzDate, scope, sha256(canonicalRequest)
-  ].join("\n");
-  const dateKey = hmac(`AWS4${secretAccessKey}`, dateStamp);
-  const regionKey = hmac(dateKey, region);
-  const serviceKey = hmac(regionKey, service);
-  const signingKey = hmac(serviceKey, "aws4_request");
-  const signature = createHmac("sha256", signingKey).update(stringToSign, "utf8").digest("hex");
-  const uploadUrl = `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
-  const publicUrl = `${publicBaseUrl}/${objectKey.split("/").map(awsEncode).join("/")}`;
+  const uploadUrl = presignR2Request("PUT", objectKey, config, contentType);
+  const publicUrl = `${config.publicBaseUrl}/${objectKey.split("/").map(awsEncode).join("/")}`;
   return { uploadUrl, publicUrl, objectKey, expiresIn: 300, contentType };
+});
+
+/** Removes one R2 image only when it belongs to the caller's dealership and vehicle. */
+export const deleteR2VehicleImage = onCall({ timeoutSeconds: 15 }, async (request) => {
+  const user = requireUser(request);
+  const dealerId = clean(request.data?.dealerId, 128);
+  const vehicleId = clean(request.data?.vehicleId, 128);
+  const imageUrl = clean(request.data?.imageUrl, 2048);
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(dealerId) ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(vehicleId) || !imageUrl) {
+    throw new HttpsError("invalid-argument", "A valid dealership, vehicle, and image URL are required.");
+  }
+  const member = await db.doc(`dealers/${dealerId}/members/${user.uid}`).get();
+  if (!member.exists || member.data()?.active !== true ||
+      !["owner", "admin", "inventory"].includes(String(member.data()?.role))) {
+    throw new HttpsError("permission-denied", "You do not have permission to delete images for this dealership.");
+  }
+
+  const deleted = await deleteR2ImageObject(dealerId, vehicleId, imageUrl);
+  return { deleted, legacyImage: !deleted };
 });
 
 /** Creates or rotates a private, dealer-specific Meta catalog feed URL. The raw token is returned once. */

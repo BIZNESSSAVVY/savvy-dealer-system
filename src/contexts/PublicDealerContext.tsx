@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { PUBLIC_DEALER_ID } from "@/lib/dealerConfig";
+import { functionsBaseUrl } from "@/firebaseConfig";
 
 interface PublicDealerContextValue {
   dealerId: string | null;
@@ -10,7 +11,6 @@ interface PublicDealerContextValue {
 }
 
 const PublicDealerContext = createContext<PublicDealerContextValue | undefined>(undefined);
-const functionsBaseUrl = "https://us-central1-savvy-ds-49b12.cloudfunctions.net";
 
 export const PublicDealerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [dealerId, setDealerId] = useState<string | null>(null);

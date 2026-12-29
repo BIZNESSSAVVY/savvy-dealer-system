@@ -17,7 +17,7 @@ interface SendReviewRequest {
     soldVehicleId: string;
 }
 
-const APP_BASE_URL = (process.env.APP_BASE_URL || 'https://savvy-dealer-system.netlify.app').replace(/\/$/, '');
+const APP_BASE_URL = (process.env.APP_BASE_URL || 'https://savvy-dealer-platform.netlify.app').replace(/\/$/, '');
 const TELNYX_URL = 'https://api.telnyx.com/v2/messages';
 const DEALERSHIP_NAME = 'Savvy Dealer System';
 const FEEDBACK_BASE_URL = `${APP_BASE_URL}/feedback`;
@@ -276,5 +276,5 @@ export {
     saveInventoryVehicle, deleteInventoryVehicle, completeVehicleSale, submitCreditApplication,
     createMetaInventoryFeed, metaInventoryFeed, createR2VehicleUpload, getPublicInventory,
     getPublicVehicle, resolvePublicDealer, getFeedbackDetails, submitCustomerFeedback,
-    submitContactRequest, sendContactNotifications, sendFinancingNotifications
+    submitContactRequest, sendContactNotifications, sendFinancingNotifications, deleteR2VehicleImage
 } from "./dealers";

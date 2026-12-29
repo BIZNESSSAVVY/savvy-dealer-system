@@ -8,7 +8,7 @@ import * as z from 'zod';
 
 
 // FIREBASE IMPORTS
-import { auth, db, functions } from '@/firebaseConfig';
+import { auth, db, functions, functionsBaseUrl } from '@/firebaseConfig';
 import { useDealer } from '@/contexts/DealerContext';
 import { collection, doc, getDocs, query, where, orderBy, limit } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
@@ -46,7 +46,7 @@ const sendReviewLinkToCustomer = async (soldVehicleData: {
         const idToken = await auth.currentUser?.getIdToken();
         if (!idToken) throw new Error('Your session has expired. Please sign in again.');
         const response = await fetch(
-            'https://us-central1-savvy-ds-49b12.cloudfunctions.net/sendReviewLink',
+            `${functionsBaseUrl}/sendReviewLink`,
             {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
@@ -991,6 +991,9 @@ export const InventoryDashboard: React.FC = () => {
         
         try {
             if (!currentDealer) throw new Error('No dealership selected');
+            const removedImageUrls = currentEditingVehicle.images.filter(
+                (url) => !existingImageUrls.includes(url)
+            );
             let finalImageUrls = existingImageUrls;
 
             if (filesToUpload.length > 0) {
@@ -1022,11 +1025,29 @@ export const InventoryDashboard: React.FC = () => {
                 create: false,
                 vehicle: vehicleData
             });
+
+            const deleteR2Image = httpsCallable<
+                { dealerId: string; vehicleId: string; imageUrl: string },
+                { deleted: boolean; legacyImage: boolean }
+            >(functions, 'deleteR2VehicleImage');
+            const cleanupResults = await Promise.allSettled(removedImageUrls.map((imageUrl) =>
+                deleteR2Image({
+                    dealerId: currentDealer.dealerId,
+                    vehicleId: currentEditingVehicle.id,
+                    imageUrl
+                })
+            ));
+            const imageCleanupFailed = cleanupResults.some((result) => result.status === 'rejected');
             
             fetchInventory();
             setIsEditDialogOpen(false);
             setFilesToUpload([]);
-            toast({ title: "Updated! ✨", description: `${values.make} ${values.model} updated successfully.` });
+            toast({
+                title: "Updated! ✨",
+                description: imageCleanupFailed
+                    ? `${values.make} ${values.model} was updated, but one or more old image files could not be deleted from storage.`
+                    : `${values.make} ${values.model} updated successfully.`
+            });
         } catch (error) {
             console.error("Error updating vehicle:", error);
             toast({ title: "Error", description: "Failed to update vehicle.", variant: "destructive" });
@@ -1040,10 +1061,18 @@ export const InventoryDashboard: React.FC = () => {
         
         try {
             if (!currentDealer) throw new Error('No dealership selected');
-            const deleteVehicle = httpsCallable(functions, 'deleteInventoryVehicle');
-            await deleteVehicle({ dealerId: currentDealer.dealerId, vehicleId: vehicle.id });
+            const deleteVehicle = httpsCallable<
+                { dealerId: string; vehicleId: string },
+                { deleted: boolean; storageCleanupComplete: boolean }
+            >(functions, 'deleteInventoryVehicle');
+            const result = await deleteVehicle({ dealerId: currentDealer.dealerId, vehicleId: vehicle.id });
             fetchInventory();
-            toast({ title: "Deleted", description: `${vehicle.make} ${vehicle.model} removed.` });
+            toast({
+                title: "Deleted",
+                description: result.data.storageCleanupComplete
+                    ? `${vehicle.make} ${vehicle.model} removed.`
+                    : `${vehicle.make} ${vehicle.model} was removed, but some stored images could not be deleted.`
+            });
         } catch (error) {
             console.error("Error deleting:", error);
             toast({ title: "Error", description: "Failed to delete vehicle.", variant: "destructive" });

@@ -1,7 +1,6 @@
 // src/firebaseConfig.ts
 import { initializeApp, getApp } from "firebase/app";
 import { getFirestore } from "firebase/firestore";
-import { getStorage } from "firebase/storage";
 import { getAuth } from "firebase/auth";
 import { getFunctions } from "firebase/functions";
 import { initializeAppCheck, ReCaptchaV3Provider } from "firebase/app-check";
@@ -11,7 +10,6 @@ const firebaseConfig = {
   apiKey: "AIzaSyCC3IYSgy-sl81MlsRki_nrg0-uG_JYvpY",
   authDomain: "savvy-dealer-platform.firebaseapp.com",
   projectId: "savvy-dealer-platform",
-  storageBucket: "savvy-dealer-platform.firebasestorage.app",
   messagingSenderId: "184389796055",
   appId: "1:184389796055:web:c2c92e2baaacba55a2b092",
   measurementId: "G-N6LYEZWQTH"
@@ -42,8 +40,8 @@ if (appCheckSiteKey) {
 }
 
 const db = getFirestore(app);
-const storage = getStorage(app);
 const auth = getAuth(app);
 const functions = getFunctions(app, "us-central1");
+const functionsBaseUrl = `https://us-central1-${firebaseConfig.projectId}.cloudfunctions.net`;
 
-export { app, db, storage, auth, functions };
+export { app, db, auth, functions, functionsBaseUrl };

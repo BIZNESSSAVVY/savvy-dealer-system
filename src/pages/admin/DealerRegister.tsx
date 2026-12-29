@@ -39,8 +39,10 @@ export default function DealerRegister() {
       if (!currentUser) {
         const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
         await updateProfile(credential.user, { displayName: ownerName.trim() });
+        await credential.user.getIdToken(true);
       } else {
         await updateProfile(currentUser, { displayName: ownerName.trim() });
+        await currentUser.getIdToken(true);
       }
       const createDealer = httpsCallable<
         { name: string; dealerName: string; dealershipName: string; managerPhone: string; contactPhone: string; phone: string; websiteUrl: string; googleReviewUrl: string; requestId: string; registrationRequestId: string },

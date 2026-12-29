@@ -40,9 +40,24 @@ export default function DealerRegister() {
       } else {
         await updateProfile(currentUser, { displayName: ownerName.trim() });
       }
-      const createDealer = httpsCallable(functions, "createDealer");
-      await createDealer({ name: dealerName.trim(), managerPhone: managerPhone.trim(), websiteUrl: websiteUrl.trim(), googleReviewUrl: googleReviewUrl.trim() });
-      await refreshDealerships();
+      const createDealer = httpsCallable<
+        { name: string; managerPhone: string; websiteUrl: string; googleReviewUrl: string },
+        { dealerId: string }
+      >(functions, "createDealer");
+      const created = await createDealer({
+        name: dealerName.trim(),
+        managerPhone: managerPhone.trim(),
+        websiteUrl: websiteUrl.trim(),
+        googleReviewUrl: googleReviewUrl.trim()
+      });
+      if (!created.data?.dealerId) {
+        throw new Error("The dealership service did not return a dealership ID. Please retry; do not create another account.");
+      }
+      const memberships = await refreshDealerships();
+      const newMembership = memberships.find((dealer) => dealer.dealerId === created.data.dealerId);
+      if (!newMembership) {
+        throw new Error("Your dealership was created, but owner access could not be confirmed. Retry dealership lookup instead of registering again.");
+      }
       toast({ title: "Dealership registered", description: "Your dealership workspace is ready." });
       navigate("/admin/inventory", { replace: true });
     } catch (error: any) {

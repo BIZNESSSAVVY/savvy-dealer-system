@@ -30,8 +30,8 @@ export default function DealerRegister() {
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (dealerName.trim().length < 2 || ownerName.trim().length < 2 || (!currentUser && password.length < 8)) {
-      toast({ title: "Check the registration details", description: "Enter a dealership name, your name, and a password of at least 8 characters.", variant: "destructive" });
+    if (dealerName.trim().length < 2 || ownerName.trim().length < 2 || managerPhone.trim().length < 7 || (!currentUser && (password.length < 8 || !email.trim()))) {
+      toast({ title: "Check the registration details", description: "Enter the dealership name, your name, a valid contact phone, and the account credentials.", variant: "destructive" });
       return;
     }
     setBusy(true);
@@ -43,15 +43,20 @@ export default function DealerRegister() {
         await updateProfile(currentUser, { displayName: ownerName.trim() });
       }
       const createDealer = httpsCallable<
-        { name: string; managerPhone: string; websiteUrl: string; googleReviewUrl: string; requestId: string },
+        { name: string; dealerName: string; dealershipName: string; managerPhone: string; contactPhone: string; phone: string; websiteUrl: string; googleReviewUrl: string; requestId: string; registrationRequestId: string },
         { dealerId: string }
-      >(functions, "createDealer");
+      >(functions, "registerDealership");
       const created = await createDealer({
         name: dealerName.trim(),
+        dealerName: dealerName.trim(),
+        dealershipName: dealerName.trim(),
         managerPhone: managerPhone.trim(),
+        contactPhone: managerPhone.trim(),
+        phone: managerPhone.trim(),
         websiteUrl: websiteUrl.trim(),
         googleReviewUrl: googleReviewUrl.trim(),
-        requestId
+        requestId,
+        registrationRequestId: requestId
       });
       if (!created.data?.dealerId) {
         throw new Error("The dealership service did not return a dealership ID. Please retry; do not create another account.");
@@ -81,7 +86,7 @@ export default function DealerRegister() {
         <form onSubmit={submit} className="space-y-4">
           <div className="space-y-2"><Label htmlFor="dealerName">Dealership name</Label><Input id="dealerName" value={dealerName} onChange={(e) => setDealerName(e.target.value)} required /></div>
           <div className="space-y-2"><Label htmlFor="ownerName">Your name</Label><Input id="ownerName" value={ownerName} onChange={(e) => setOwnerName(e.target.value)} required /></div>
-          <div className="space-y-2"><Label htmlFor="managerPhone">Dealership contact phone</Label><Input id="managerPhone" type="tel" value={managerPhone} onChange={(e) => setManagerPhone(e.target.value)} placeholder="Optional — add a contact number" /></div>
+          <div className="space-y-2"><Label htmlFor="managerPhone">Dealership contact phone</Label><Input id="managerPhone" type="tel" value={managerPhone} onChange={(e) => setManagerPhone(e.target.value)} placeholder="Required for dealership setup" required /></div>
           <div className="space-y-2"><Label htmlFor="websiteUrl">Dealership website</Label><Input id="websiteUrl" type="url" value={websiteUrl} onChange={(e) => setWebsiteUrl(e.target.value)} placeholder="https://yourdealership.com" /></div>
           <div className="space-y-2"><Label htmlFor="googleReviewUrl">Google review link (optional)</Label><Input id="googleReviewUrl" type="url" value={googleReviewUrl} onChange={(e) => setGoogleReviewUrl(e.target.value)} placeholder="https://g.page/r/your-review-link" /></div>
           {!currentUser && <>

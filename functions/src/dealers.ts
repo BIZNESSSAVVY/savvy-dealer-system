@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { getApps, initializeApp } from "firebase-admin/app";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
-import { HttpsError, onCall, onRequest } from "firebase-functions/v2/https";
+import { HttpsError, onCall, onRequest, type CallableRequest } from "firebase-functions/v2/https";
 
 if (getApps().length === 0) initializeApp();
 const db = getFirestore();
@@ -30,7 +30,7 @@ async function requireManager(dealerId: string, uid: string) {
 }
 
 /** Creates the dealer and its first owner membership atomically. */
-const createDealerHandler = async (request) => {
+const createDealerHandler = async (request: CallableRequest<any>) => {
   const user = requireUser(request);
   // Accept the field names used by both the registration page and older signup clients.
   const name = clean(request.data?.name ?? request.data?.dealerName ?? request.data?.dealershipName, 100);
